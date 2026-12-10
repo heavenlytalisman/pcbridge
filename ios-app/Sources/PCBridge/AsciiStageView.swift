@@ -4,9 +4,7 @@ import SwiftUI
 
 public struct AsciiStageView: View {
     public let isConnected: Bool
-    @State private var sceneIndex: Int = 0
-
-    private static let sceneNames = ["Signal wave", "Torus", "Bridge pulse"]
+    @State private var sceneIndex: Int = Int.random(in: 0..<3)
 
     public init(isConnected: Bool) {
         self.isConnected = isConnected
@@ -19,39 +17,29 @@ public struct AsciiStageView: View {
                 scene: sceneIndex,
                 time: t,
                 cols: 42,
-                rows: 16,
+                rows: 18,
                 speed: isConnected ? 1.0 : 0.45
             )
 
-            VStack(spacing: 0) {
-                Text(frame)
-                    .font(.system(size: 10, weight: .regular, design: .monospaced))
-                    .foregroundStyle(isConnected ? Color.primary.opacity(0.62) : Color.primary.opacity(0.32))
-                    .lineSpacing(1.5)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.horizontal, 8)
-                    .padding(.top, 12)
-
-                HStack {
-                    Text(Self.sceneNames[sceneIndex])
-                        .font(.system(size: 11, weight: .regular, design: .monospaced))
-                        .foregroundStyle(Color.primary.opacity(0.38))
-                    Spacer()
-                    Text("Tap to switch")
-                        .font(.system(size: 11, weight: .regular, design: .monospaced))
-                        .foregroundStyle(Color.primary.opacity(0.28))
+            Text(frame)
+                .font(.system(size: 10, weight: .regular, design: .monospaced))
+                .foregroundStyle(isConnected ? Color.primary.opacity(0.62) : Color.primary.opacity(0.32))
+                .lineSpacing(1.5)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(12)
+        }
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(18))
+                guard !Task.isCancelled else { break }
+                let choices = (0..<3).filter { $0 != sceneIndex }
+                if let next = choices.randomElement() {
+                    sceneIndex = next
                 }
-                .padding(.horizontal, 14)
-                .padding(.bottom, 12)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                sceneIndex = (sceneIndex + 1) % Self.sceneNames.count
             }
         }
-        .accessibilityLabel("ASCII animation, tap to switch scene")
+        .accessibilityHidden(true)
     }
 }
 
