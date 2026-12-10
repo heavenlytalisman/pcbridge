@@ -83,6 +83,7 @@ private enum FeedCategory: String, CaseIterable, Identifiable {
 public struct ContentView: View {
     @ObservedObject var vm: BridgeViewModel
     @State private var selectedCategory: FeedCategory = .all
+    @State private var showRecent: Bool = false
     @State private var draftInput: String = ""
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var showFileImporter = false
@@ -438,63 +439,96 @@ public struct ContentView: View {
 
     private var feedSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Recent")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Palette.textSecondary)
-                Spacer()
-                if !filteredItems.isEmpty {
-                    Text("\(filteredItems.count)")
-                        .font(.system(size: 12, weight: .regular, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundStyle(Palette.textMuted)
+            HStack(spacing: 8) {
+                Button {
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        showRecent.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Palette.textMuted)
+                            .rotationEffect(.degrees(showRecent ? 90 : 0))
+                        Text("Recent")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Palette.textSecondary)
+                        Spacer()
+                        Text("\(vm.items.count)")
+                            .font(.system(size: 12, weight: .regular, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(Palette.textMuted)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 36)
+                    .contentShape(Rectangle())
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Palette.card)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(Palette.hairline, lineWidth: 1)
+                            )
+                    )
                 }
-                if !vm.items.isEmpty {
+                .buttonStyle(.plain)
+
+                if showRecent && !vm.items.isEmpty {
                     Button("Clear") {
                         Task { await vm.clearAllItems() }
                     }
-                    .font(.system(size: 12, weight: .regular))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Palette.textMuted)
-                    .padding(.leading, 8)
+                    .padding(.horizontal, 10)
+                    .frame(height: 36)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Palette.card)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(Palette.hairline, lineWidth: 1)
+                            )
+                    )
                 }
             }
-            .padding(.horizontal, 4)
 
-            categoryTabs
+            if showRecent {
+                categoryTabs
 
-            if filteredItems.isEmpty {
-                emptyState
-            } else {
-                let sections = FeedItem.groupByRecency(filteredItems)
-                List {
-                    ForEach(sections) { section in
-                        Section {
-                            ForEach(section.items) { item in
-                                FeedRow(item: item, vm: vm, onOpenURL: { url in openURL(url) })
-                                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-                                    .listRowBackground(Palette.card)
-                                    .listRowSeparatorTint(Palette.hairline)
-                                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                        Button(role: .destructive) {
-                                            Task { await vm.deleteItem(item) }
-                                        } label: {
-                                            Label("Delete", systemImage: "trash")
+                if filteredItems.isEmpty {
+                    emptyState
+                } else {
+                    let sections = FeedItem.groupByRecency(filteredItems)
+                    List {
+                        ForEach(sections) { section in
+                            Section {
+                                ForEach(section.items) { item in
+                                    FeedRow(item: item, vm: vm, onOpenURL: { url in openURL(url) })
+                                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                                        .listRowBackground(Palette.card)
+                                        .listRowSeparatorTint(Palette.hairline)
+                                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                            Button(role: .destructive) {
+                                                Task { await vm.deleteItem(item) }
+                                            } label: {
+                                                Label("Delete", systemImage: "trash")
+                                            }
                                         }
-                                    }
+                                }
+                            } header: {
+                                Text(section.title)
+                                    .font(.system(size: 11, weight: .regular, design: .monospaced))
+                                    .foregroundStyle(Palette.textMuted)
+                                    .textCase(nil)
                             }
-                        } header: {
-                            Text(section.title)
-                                .font(.system(size: 11, weight: .regular, design: .monospaced))
-                                .foregroundStyle(Palette.textMuted)
-                                .textCase(nil)
                         }
                     }
+                    .listStyle(.insetGrouped)
+                    .scrollContentBackground(.hidden)
+                    .contentMargins(.horizontal, 0, for: .scrollContent)
+                    .contentMargins(.top, 4, for: .scrollContent)
+                    .scrollIndicators(.hidden)
                 }
-                .listStyle(.insetGrouped)
-                .scrollContentBackground(.hidden)
-                .contentMargins(.horizontal, 0, for: .scrollContent)
-                .contentMargins(.top, 4, for: .scrollContent)
-                .scrollIndicators(.hidden)
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)

@@ -318,6 +318,7 @@ struct PCBridgeApp {
     pc_name: String,
     lan_ip: String,
     category: Category,
+    show_recent: bool,
     draft: String,
     show_qr: Arc<AtomicBool>,
     qr_texture: Option<TextureHandle>,
@@ -367,6 +368,7 @@ impl PCBridgeApp {
             pc_name,
             lan_ip,
             category: Category::All,
+            show_recent: false,
             draft: String::new(),
             show_qr,
             qr_texture,
@@ -765,39 +767,51 @@ impl eframe::App for PCBridgeApp {
 
                 ui.add_space(14.0);
 
-                // 4. Recent Header + Category Segmented Bar
+                // 4. Recent Collapsible Header
                 let visible: Vec<&FeedItem> = items
                     .iter()
                     .filter(|it| self.category.matches(it.kind))
                     .collect();
 
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Recent").size(12.5).color(TEXT_SECONDARY));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if !items.is_empty() {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new("Clear").size(11.5).color(TEXT_MUTED),
-                                    )
-                                    .fill(Color32::TRANSPARENT)
-                                    .stroke(Stroke::NONE),
-                                )
-                                .clicked()
-                            {
-                                self.rt.block_on(self.state.clear_items());
-                                self.set_toast("Cleared");
-                            }
+                    let chevron = if self.show_recent { "▾" } else { "▸" };
+                    let toggle_w = if self.show_recent && !items.is_empty() {
+                        (ui.available_width() - 56.0).max(160.0)
+                    } else {
+                        ui.available_width()
+                    };
+                    let toggle_btn = egui::Button::new(
+                        RichText::new(format!("{chevron}  Recent  ·  {}", items.len()))
+                            .size(12.5)
+                            .color(TEXT_SECONDARY),
+                    )
+                    .fill(CARD)
+                    .stroke(Stroke::new(1.0_f32, HAIRLINE))
+                    .corner_radius(CornerRadius::same(10))
+                    .min_size(Vec2::new(toggle_w, 34.0));
+                    if ui.add(toggle_btn).clicked() {
+                        self.show_recent = !self.show_recent;
+                    }
+
+                    if self.show_recent && !items.is_empty() {
+                        let clear_btn = egui::Button::new(
+                            RichText::new("Clear").size(12.0).color(TEXT_MUTED),
+                        )
+                        .fill(CARD)
+                        .stroke(Stroke::new(1.0_f32, HAIRLINE))
+                        .corner_radius(CornerRadius::same(10))
+                        .min_size(Vec2::new(48.0, 34.0));
+                        if ui.add(clear_btn).clicked() {
+                            self.rt.block_on(self.state.clear_items());
+                            self.set_toast("Cleared");
                         }
-                        ui.label(
-                            RichText::new(visible.len().to_string())
-                                .size(11.5)
-                                .monospace()
-                                .color(TEXT_MUTED),
-                        );
-                    });
+                    }
                 });
-                ui.add_space(6.0);
+
+                if !self.show_recent {
+                    return;
+                }
+                ui.add_space(8.0);
 
                 Frame::new()
                     .fill(CARD)
