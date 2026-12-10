@@ -85,6 +85,7 @@ public struct ContentView: View {
     @State private var selectedCategory: FeedCategory = .all
     @State private var showRecent: Bool = false
     @State private var draftInput: String = ""
+    @FocusState private var isDraftFocused: Bool
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var showFileImporter = false
     @State private var showSettings = false
@@ -98,7 +99,9 @@ public struct ContentView: View {
     public var body: some View {
         NavigationStack {
             ZStack {
-                Palette.background.ignoresSafeArea()
+                Palette.background
+                    .ignoresSafeArea()
+                    .onTapGesture { isDraftFocused = false }
 
                 VStack(spacing: 16) {
                     headerBar
@@ -112,6 +115,12 @@ public struct ContentView: View {
                 .padding(.top, 12)
             }
             .toolbar(.hidden, for: .navigationBar)
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { isDraftFocused = false }
+                }
+            }
             .overlay(alignment: .bottom) {
                 if let toast = vm.toastMessage {
                     Text(toast)
@@ -220,6 +229,7 @@ public struct ContentView: View {
                 TextField(vm.isConnected ? "Write note or link" : "Draft note or link (sends when PC connects)", text: $draftInput)
                     .font(.system(size: 13, weight: .regular))
                     .foregroundStyle(Palette.textPrimary)
+                    .focused($isDraftFocused)
                     .padding(.horizontal, 12)
                     .frame(height: 36)
                     .background(
@@ -234,12 +244,14 @@ public struct ContentView: View {
                     .onSubmit {
                         let text = draftInput
                         draftInput = ""
+                        isDraftFocused = false
                         Task { await vm.sendDraftText(text) }
                     }
 
                 Button {
                     let text = draftInput
                     draftInput = ""
+                    isDraftFocused = false
                     Task { await vm.sendDraftText(text) }
                 } label: {
                     Text(vm.isConnected ? "Send" : "Queue")
@@ -441,6 +453,7 @@ public struct ContentView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Button {
+                    isDraftFocused = false
                     withAnimation(.easeOut(duration: 0.18)) {
                         showRecent.toggle()
                     }
@@ -507,6 +520,7 @@ public struct ContentView: View {
                     )
                     .padding(.top, 4)
                     .padding(.bottom, 8)
+                    .onTapGesture { isDraftFocused = false }
             }
 
             if showRecent {
@@ -545,6 +559,7 @@ public struct ContentView: View {
                     .contentMargins(.horizontal, 0, for: .scrollContent)
                     .contentMargins(.top, 4, for: .scrollContent)
                     .scrollIndicators(.hidden)
+                    .scrollDismissesKeyboard(.interactively)
                 }
             }
         }
