@@ -1,0 +1,53 @@
+name: Build iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "ios-app/**"
+      - ".github/workflows/build-ipa.yml"
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run PCBridgeCore unit tests
+        working-directory: ios-app
+        run: swift test --filter PCBridgeCoreTests
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios-app
+        run: xcodegen generate
+
+      - name: Build unsigned iOS app
+        working-directory: ios-app
+        run: |
+          xcodebuild \
+            -project PCBridge.xcodeproj \
+            -scheme PCBridge \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package PCBridge.ipa
+        working-directory: ios-app
+        run: |
+          mkdir -p dist/Payload
+          cp -R build/Build/Products/Release-iphoneos/PCBridge.app dist/Payload/
+          cd dist
+          zip -r -y ../PCBridge.ipa Payload
+
+      - name: Upload PCBridge.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: PCBridge-ipa
+          path: ios-app/PCBridge.ipa
