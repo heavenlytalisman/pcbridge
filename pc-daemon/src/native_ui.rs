@@ -1,7 +1,10 @@
 use crate::clipboard::{classify_text, is_image_extension, send_current_clipboard};
 use crate::mdns::detect_local_ipv4;
 use crate::state::{AppState, FeedItem, ItemKind, ItemSource};
-use crate::tray::{is_autostart_enabled, make_tray_icon, open_with_shell, set_autostart};
+use crate::tray::{
+    focus_existing_miniplayer_window, is_autostart_enabled, make_tray_icon, open_with_shell,
+    set_autostart,
+};
 use anyhow::Result;
 use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, CornerRadius, FontData, FontDefinitions, FontFamily,
@@ -194,19 +197,15 @@ fn configure_style(ctx: &egui::Context) {
 
 struct TrayHandles {
     _tray: TrayIcon,
-    id_open_ui: MenuId,
-    id_pair: MenuId,
-    id_auto_sync: MenuId,
-    id_auto_open: MenuId,
-    id_open_dir: MenuId,
-    id_autostart: MenuId,
-    id_quit: MenuId,
-    item_auto_sync: CheckMenuItem,
-    item_auto_open: CheckMenuItem,
-    item_autostart: CheckMenuItem,
 }
 
-fn init_tray(state: &Arc<AppState>, rt: &tokio::runtime::Handle) -> Option<TrayHandles> {
+fn init_tray(
+    state: &Arc<AppState>,
+    rt: &tokio::runtime::Handle,
+    ctx: egui::Context,
+    show_qr: Arc<AtomicBool>,
+    should_quit: Arc<AtomicBool>,
+) -> Option<TrayHandles> {
     let menu = Menu::new();
     let item_open_ui = MenuItem::new("Open PCBridge", true, None);
     let item_pair = MenuItem::new("Pair iPhone (QR)", true, None);
@@ -215,7 +214,8 @@ fn init_tray(state: &Arc<AppState>, rt: &tokio::runtime::Handle) -> Option<TrayH
     let initial_auto_open = rt.block_on(state.auto_open_links());
     let item_auto_open = CheckMenuItem::new("Auto-open Links", true, initial_auto_open, None);
     let item_open_dir = MenuItem::new("Open Received Folder", true, None);
-    let item_autostart = CheckMenuItem::new("Start with Windows", true, is_autostart_enabled(), None);
+    let initial_autostart = is_autostart_enabled();
+    let item_autostart = CheckMenuItem::new("Start with Windows", true, initial_autostart, None);
     let item_quit = MenuItem::new("Quit PCBridge", true, None);
 
     menu.append(&item_open_ui).ok()?;
@@ -235,19 +235,81 @@ fn init_tray(state: &Arc<AppState>, rt: &tokio::runtime::Handle) -> Option<TrayH
         .build()
         .ok()?;
 
-    Some(TrayHandles {
-        _tray: tray,
-        id_open_ui: item_open_ui.id().clone(),
-        id_pair: item_pair.id().clone(),
-        id_auto_sync: item_auto_sync.id().clone(),
-        id_auto_open: item_auto_open.id().clone(),
-        id_open_dir: item_open_dir.id().clone(),
-        id_autostart: item_autostart.id().clone(),
-        id_quit: item_quit.id().clone(),
-        item_auto_sync,
-        item_auto_open,
-        item_autostart,
-    })
+    let id_open_ui: MenuId = item_open_ui.id().clone();
+    let id_pair: MenuId = item_pair.id().clone();
+    let id_auto_sync: MenuId = item_auto_sync.id().clone();
+    let id_auto_open: MenuId = item_auto_open.id().clone();
+    let id_open_dir: MenuId = item_open_dir.id().clone();
+    let id_autostart: MenuId = item_autostart.id().clone();
+    let id_quit: MenuId = item_quit.id().clone();
+
+    let ctx_tray = ctx.clone();
+    TrayIconEvent::set_event_handler(Some(move |ev: TrayIconEvent| {
+        if let TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        } = ev
+        {
+            focus_existing_miniplayer_window();
+            ctx_tray.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx_tray.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx_tray.send_viewport_cmd(egui::ViewportCommand::Focus);
+            ctx_tray.request_repaint();
+        }
+    }));
+
+    let auto_sync_flag = Arc::new(AtomicBool::new(initial_auto_sync));
+    let auto_open_flag = Arc::new(AtomicBool::new(initial_auto_open));
+    let autostart_flag = Arc::new(AtomicBool::new(initial_autostart));
+    let st = state.clone();
+    let rt_handle = rt.clone();
+
+    MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
+        if ev.id == id_open_ui {
+            focus_existing_miniplayer_window();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            ctx.request_repaint();
+        } else if ev.id == id_pair {
+            show_qr.store(true, Ordering::SeqCst);
+            focus_existing_miniplayer_window();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            ctx.request_repaint();
+        } else if ev.id == id_auto_sync {
+            let next = !auto_sync_flag.load(Ordering::SeqCst);
+            auto_sync_flag.store(next, Ordering::SeqCst);
+            let s = st.clone();
+            rt_handle.spawn(async move {
+                let _ = s.set_auto_sync_clipboard(next).await;
+            });
+            ctx.request_repaint();
+        } else if ev.id == id_auto_open {
+            let next = !auto_open_flag.load(Ordering::SeqCst);
+            auto_open_flag.store(next, Ordering::SeqCst);
+            let s = st.clone();
+            rt_handle.spawn(async move {
+                let _ = s.set_auto_open_links(next).await;
+            });
+        } else if ev.id == id_open_dir {
+            let _ = std::fs::create_dir_all(st.received_dir());
+            open_with_shell(&st.received_dir().to_string_lossy());
+        } else if ev.id == id_autostart {
+            let next = !autostart_flag.load(Ordering::SeqCst);
+            autostart_flag.store(next, Ordering::SeqCst);
+            let _ = set_autostart(next);
+        } else if ev.id == id_quit {
+            should_quit.store(true, Ordering::SeqCst);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            // Terminate cleanly even when the egui window is hidden and not pumping frames.
+            std::process::exit(0);
+        }
+    }));
+
+    Some(TrayHandles { _tray: tray })
 }
 
 struct PCBridgeApp {
@@ -257,10 +319,10 @@ struct PCBridgeApp {
     lan_ip: String,
     category: Category,
     draft: String,
-    show_qr: bool,
+    show_qr: Arc<AtomicBool>,
     qr_texture: Option<TextureHandle>,
     toast: Option<(String, Instant)>,
-    tray: Option<TrayHandles>,
+    _tray: Option<TrayHandles>,
     should_quit: Arc<AtomicBool>,
 }
 
@@ -283,7 +345,15 @@ impl PCBridgeApp {
 
         let pc_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".to_string());
         let lan_ip = detect_local_ipv4();
-        let tray = init_tray(&state, &rt);
+        let show_qr = Arc::new(AtomicBool::new(false));
+        let should_quit = Arc::new(AtomicBool::new(false));
+        let tray = init_tray(
+            &state,
+            &rt,
+            cc.egui_ctx.clone(),
+            show_qr.clone(),
+            should_quit.clone(),
+        );
 
         let qr_texture = build_qr_rgba(&lan_ip, state.port(), state.token(), &pc_name).map(|(sz, rgba)| {
             let img = ColorImage::from_rgba_unmultiplied([sz, sz], &rgba);
@@ -298,11 +368,11 @@ impl PCBridgeApp {
             lan_ip,
             category: Category::All,
             draft: String::new(),
-            show_qr: false,
+            show_qr,
             qr_texture,
             toast: None,
-            tray,
-            should_quit: Arc::new(AtomicBool::new(false)),
+            _tray: tray,
+            should_quit,
         }
     }
 
@@ -363,55 +433,6 @@ impl PCBridgeApp {
             self.set_toast(if count == 1 { "Sent 1 file" } else { "Sent files" });
         }
     }
-
-    fn poll_tray(&mut self, ctx: &egui::Context) {
-        while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = ev
-            {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            }
-        }
-
-        let Some(tray) = &self.tray else { return };
-        while let Ok(ev) = MenuEvent::receiver().try_recv() {
-            if ev.id == tray.id_open_ui {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            } else if ev.id == tray.id_pair {
-                self.show_qr = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            } else if ev.id == tray.id_auto_sync {
-                let checked = tray.item_auto_sync.is_checked();
-                let st = self.state.clone();
-                self.rt.spawn(async move {
-                    let _ = st.set_auto_sync_clipboard(checked).await;
-                });
-            } else if ev.id == tray.id_auto_open {
-                let checked = tray.item_auto_open.is_checked();
-                let st = self.state.clone();
-                self.rt.spawn(async move {
-                    let _ = st.set_auto_open_links(checked).await;
-                });
-            } else if ev.id == tray.id_open_dir {
-                let _ = std::fs::create_dir_all(self.state.received_dir());
-                open_with_shell(&self.state.received_dir().to_string_lossy());
-            } else if ev.id == tray.id_autostart {
-                let _ = set_autostart(tray.item_autostart.is_checked());
-            } else if ev.id == tray.id_quit {
-                self.should_quit.store(true, Ordering::SeqCst);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-        }
-    }
 }
 
 fn format_bytes(b: u64) -> String {
@@ -453,9 +474,6 @@ fn quiet_button(ui: &mut egui::Ui, label: &str, height: f32) -> egui::Response {
 
 impl eframe::App for PCBridgeApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        ctx.request_repaint_after(Duration::from_millis(250));
-        self.poll_tray(ctx);
-
         if ctx.input(|i| i.viewport().close_requested()) && !self.should_quit.load(Ordering::SeqCst) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -497,21 +515,22 @@ impl eframe::App for PCBridgeApp {
                         });
                     });
 
+                    let qr_open = self.show_qr.load(Ordering::SeqCst);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let pair_btn = egui::Button::new(
-                            RichText::new(if self.show_qr { "Done" } else { "Pair" })
+                            RichText::new(if qr_open { "Done" } else { "Pair" })
                                 .size(12.0)
-                                .color(if self.show_qr { TEXT_PRIMARY } else { TEXT_SECONDARY }),
+                                .color(if qr_open { TEXT_PRIMARY } else { TEXT_SECONDARY }),
                         )
-                        .fill(if self.show_qr { RAISED } else { CARD })
+                        .fill(if qr_open { RAISED } else { CARD })
                         .stroke(Stroke::new(
                             1.0_f32,
-                            if self.show_qr { HAIRLINE_STRONG } else { HAIRLINE },
+                            if qr_open { HAIRLINE_STRONG } else { HAIRLINE },
                         ))
                         .corner_radius(CornerRadius::same(8))
                         .min_size(Vec2::new(58.0, 30.0));
                         if ui.add(pair_btn).clicked() {
-                            self.show_qr = !self.show_qr;
+                            self.show_qr.store(!qr_open, Ordering::SeqCst);
                         }
                     });
                 });
@@ -519,7 +538,7 @@ impl eframe::App for PCBridgeApp {
                 ui.add_space(12.0);
 
                 // 2. Inline QR drawer
-                if self.show_qr {
+                if self.show_qr.load(Ordering::SeqCst) {
                     Frame::new()
                         .fill(CARD)
                         .stroke(Stroke::new(1.0_f32, HAIRLINE))
