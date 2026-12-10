@@ -128,6 +128,10 @@ fn dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let hdr: BITMAPINFOHEADER = unsafe { ptr::read_unaligned(dib.as_ptr() as *const BITMAPINFOHEADER) };
+    const BI_BITFIELDS: u32 = 3;
+    if hdr.biCompression != BI_RGB && hdr.biCompression != BI_BITFIELDS {
+        return None;
+    }
     let width = hdr.biWidth;
     let raw_height = hdr.biHeight;
     if width <= 0 || raw_height == 0 || (hdr.biBitCount != 24 && hdr.biBitCount != 32) {
@@ -136,7 +140,12 @@ fn dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
     let height = raw_height.unsigned_abs();
     let w = width as u32;
     let top_down = raw_height < 0;
-    let offset = (hdr.biSize as usize).max(hdr_size);
+    let extra_masks = if hdr.biCompression == BI_BITFIELDS && hdr.biSize as usize == hdr_size {
+        12
+    } else {
+        0
+    };
+    let offset = (hdr.biSize as usize).max(hdr_size) + extra_masks;
     if offset >= dib.len() {
         return None;
     }
@@ -202,12 +211,11 @@ fn rgba_to_dib(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
 
 pub struct WinClipboardSink {
     state: Arc<AppState>,
-    rt: tokio::runtime::Handle,
 }
 
 impl WinClipboardSink {
-    pub fn new(state: Arc<AppState>, rt: tokio::runtime::Handle) -> Arc<Self> {
-        Arc::new(Self { state, rt })
+    pub fn new(state: Arc<AppState>) -> Arc<Self> {
+        Arc::new(Self { state })
     }
 }
 
@@ -245,10 +253,7 @@ impl IncomingSink for WinClipboardSink {
         let rgba = img.to_rgba8();
         let (w, h) = rgba.dimensions();
         if let Some(png) = encode_png_rgba(w, h, rgba.as_raw()) {
-            let state = self.state.clone();
-            let _ = self.rt.block_on(async move {
-                state.mark_incoming_hash(&png).await;
-            });
+            self.state.mark_incoming_hash_sync(&png);
         }
         let dib = rgba_to_dib(w, h, rgba.as_raw());
         write_clipboard_bytes(CF_DIB, &dib);
@@ -263,11 +268,7 @@ impl IncomingSink for WinClipboardSink {
             .map(|s| s.to_string())
             .unwrap_or_else(|| abs.to_string_lossy().to_string());
 
-        let state = self.state.clone();
-        let hash_bytes = clean_str.as_bytes().to_vec();
-        let _ = self.rt.block_on(async move {
-            state.mark_incoming_hash(&hash_bytes).await;
-        });
+        self.state.mark_incoming_hash_sync(clean_str.as_bytes());
 
         let wide: Vec<u16> = OsStr::new(&clean_str)
             .encode_wide()
@@ -531,5 +532,43 @@ mod tests {
         assert!(is_image_extension(Path::new("pic.jpg")));
         assert!(is_image_extension(Path::new("shot.webp")));
         assert!(!is_image_extension(Path::new("report.pdf")));
+    }
+
+    #[test]
+    fn dib_to_png_handles_bi_bitfields_offset_and_rejects_compressed() {
+        // 1x1 32-bit BI_BITFIELDS (compression=3) DIB with 12-byte mask table before pixel
+        let hdr_size = std::mem::size_of::<BITMAPINFOHEADER>();
+        let mut dib = vec![0u8; hdr_size + 12 + 4];
+        let hdr = BITMAPINFOHEADER {
+            biSize: hdr_size as u32,
+            biWidth: 1,
+            biHeight: 1,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: 3, // BI_BITFIELDS
+            biSizeImage: 4,
+            biXPelsPerMeter: 0,
+            biYPelsPerMeter: 0,
+            biClrUsed: 0,
+            biClrImportant: 0,
+        };
+        unsafe {
+            ptr::write_unaligned(dib.as_mut_ptr() as *mut BITMAPINFOHEADER, hdr);
+        }
+        // 12-byte masks (0x00FF0000, 0x0000FF00, 0x000000FF)
+        dib[hdr_size..hdr_size + 4].copy_from_slice(&0x00FF0000u32.to_le_bytes());
+        dib[hdr_size + 4..hdr_size + 8].copy_from_slice(&0x0000FF00u32.to_le_bytes());
+        dib[hdr_size + 8..hdr_size + 12].copy_from_slice(&0x000000FFu32.to_le_bytes());
+        // Single pixel: B=10, G=20, R=30, A=255
+        dib[hdr_size + 12..hdr_size + 16].copy_from_slice(&[10, 20, 30, 255]);
+
+        let png = dib_to_png(&dib).expect("BI_BITFIELDS DIB should decode");
+        let decoded = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!(decoded.get_pixel(0, 0).0, [30, 20, 10, 255]);
+
+        // Unsupported compression (BI_JPEG = 4) must return None
+        let mut bad = dib.clone();
+        bad[16..20].copy_from_slice(&4u32.to_le_bytes());
+        assert!(dib_to_png(&bad).is_none());
     }
 }

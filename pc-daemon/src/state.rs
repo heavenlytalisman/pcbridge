@@ -97,7 +97,6 @@ impl FeedItem {
 struct Inner {
     items: VecDeque<FeedItem>,
     files: HashMap<String, (PathBuf, String, String)>,
-    echo_hashes: HashMap<[u8; 32], Instant>,
     auto_open_links: bool,
 }
 
@@ -105,6 +104,7 @@ pub struct AppState {
     config: Config,
     config_path: PathBuf,
     inner: RwLock<Inner>,
+    echo_hashes: std::sync::Mutex<HashMap<[u8; 32], Instant>>,
     tx: broadcast::Sender<FeedItem>,
 }
 
@@ -124,9 +124,9 @@ impl AppState {
             inner: RwLock::new(Inner {
                 items: VecDeque::with_capacity(RING_CAPACITY),
                 files: HashMap::new(),
-                echo_hashes: HashMap::new(),
                 auto_open_links,
             }),
+            echo_hashes: std::sync::Mutex::new(HashMap::new()),
             tx,
         })
     }
@@ -162,24 +162,28 @@ impl AppState {
         self.inner.read().await.files.get(id).cloned()
     }
 
-    pub async fn mark_incoming_hash(&self, bytes: &[u8]) {
+    pub fn mark_incoming_hash_sync(&self, bytes: &[u8]) {
         let hash = sha256(bytes);
         let now = Instant::now();
-        let mut inner = self.inner.write().await;
-        inner
-            .echo_hashes
-            .retain(|_, ts| now.duration_since(*ts) < ECHO_TTL);
-        inner.echo_hashes.insert(hash, now);
+        let mut hashes = self.echo_hashes.lock().unwrap_or_else(|e| e.into_inner());
+        hashes.retain(|_, ts| now.duration_since(*ts) < ECHO_TTL);
+        hashes.insert(hash, now);
+    }
+
+    pub fn should_suppress_echo_sync(&self, bytes: &[u8]) -> bool {
+        let hash = sha256(bytes);
+        let now = Instant::now();
+        let mut hashes = self.echo_hashes.lock().unwrap_or_else(|e| e.into_inner());
+        hashes.retain(|_, ts| now.duration_since(*ts) < ECHO_TTL);
+        hashes.remove(&hash).is_some()
+    }
+
+    pub async fn mark_incoming_hash(&self, bytes: &[u8]) {
+        self.mark_incoming_hash_sync(bytes);
     }
 
     pub async fn should_suppress_echo(&self, bytes: &[u8]) -> bool {
-        let hash = sha256(bytes);
-        let now = Instant::now();
-        let mut inner = self.inner.write().await;
-        inner
-            .echo_hashes
-            .retain(|_, ts| now.duration_since(*ts) < ECHO_TTL);
-        inner.echo_hashes.remove(&hash).is_some()
+        self.should_suppress_echo_sync(bytes)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<FeedItem> {

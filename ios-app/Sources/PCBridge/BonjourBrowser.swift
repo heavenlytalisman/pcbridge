@@ -19,9 +19,9 @@ public final class BonjourBrowser: ObservableObject {
         params.includePeerToPeer = true
         let browser = NWBrowser(for: .bonjour(type: "_pcbridge._tcp", domain: nil), using: params)
         browser.browseResultsChangedHandler = { [weak self] results, _ in
-            guard let first = results.first else { return }
+            guard let endpoint = results.first?.endpoint else { return }
             Task { @MainActor [weak self] in
-                self?.resolve(result: first)
+                self?.resolve(endpoint: endpoint)
             }
         }
         browser.start(queue: .main)
@@ -35,23 +35,25 @@ public final class BonjourBrowser: ObservableObject {
         browser = nil
     }
 
-    private func resolve(result: NWBrowser.Result) {
-        if case let .service(name, _, _, _) = result.endpoint {
+    private func resolve(endpoint: NWEndpoint) {
+        if case let .service(name, _, _, _) = endpoint {
             discoveredName = name
         }
         resolver?.cancel()
-        let conn = NWConnection(to: result.endpoint, using: .tcp)
+        let conn = NWConnection(to: endpoint, using: .tcp)
         conn.stateUpdateHandler = { [weak self] state in
-            if case .ready = state,
-               let remote = conn.currentPath?.remoteEndpoint,
-               case let .hostPort(host, port) = remote {
-                let hostStr = Self.cleanHost(host)
-                let portInt = Int(port.rawValue)
+            if case .ready = state {
                 Task { @MainActor [weak self] in
-                    self?.discoveredHost = hostStr
-                    self?.discoveredPort = portInt
-                    self?.resolver?.cancel()
-                    self?.resolver = nil
+                    guard let self,
+                          let active = self.resolver,
+                          let remote = active.currentPath?.remoteEndpoint,
+                          case let .hostPort(host, port) = remote else { return }
+                    if let hostStr = Self.cleanHost(host) {
+                        self.discoveredHost = hostStr
+                        self.discoveredPort = Int(port.rawValue)
+                    }
+                    active.cancel()
+                    self.resolver = nil
                 }
             }
         }
@@ -59,17 +61,21 @@ public final class BonjourBrowser: ObservableObject {
         self.resolver = conn
     }
 
-    private nonisolated static func cleanHost(_ host: NWEndpoint.Host) -> String {
+    private nonisolated static func cleanHost(_ host: NWEndpoint.Host) -> String? {
         switch host {
         case .ipv4(let addr):
             return "\(addr)".components(separatedBy: "%").first ?? "\(addr)"
         case .ipv6(let addr):
-            let raw = "\(addr)".components(separatedBy: "%").first ?? "\(addr)"
-            return "[\(raw)]"
+            let raw = "\(addr)"
+            // Skip link-local fe80:: without zone index; HTTP clients reject unzoned link-local IPv6
+            if raw.lowercased().hasPrefix("fe80:") {
+                return nil
+            }
+            return raw.components(separatedBy: "%").first ?? raw
         case .name(let name, _):
             return name
         @unknown default:
-            return "\(host)"
+            return nil
         }
     }
 }

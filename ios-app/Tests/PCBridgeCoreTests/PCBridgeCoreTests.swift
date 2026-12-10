@@ -38,6 +38,14 @@ final class PCBridgeCoreTests: XCTestCase {
             manualHost: "   "
         )
         XCTAssertEqual(ep3?.httpBaseURL.absoluteString, "http://192.168.1.10:7878")
+
+        let ep4 = ServerEndpoint.resolve(
+            discoveredHost: nil,
+            discoveredPort: nil,
+            manualHost: "[fd7a:115c:a1e0::1]:7878"
+        )
+        XCTAssertEqual(ep4?.httpBaseURL.absoluteString, "http://[fd7a:115c:a1e0::1]:7878")
+        XCTAssertEqual(ep4?.webSocketURL.absoluteString, "ws://[fd7a:115c:a1e0::1]:7878/ws")
     }
 
     func testFeedItemDecodesRustSchema() throws {

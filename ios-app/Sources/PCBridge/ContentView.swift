@@ -120,7 +120,9 @@ public struct ContentView: View {
                 QRScannerView { code in
                     if vm.handleScannedQR(code) {
                         showScanner = false
+                        return true
                     }
+                    return false
                 }
             }
         }
@@ -207,7 +209,8 @@ private struct SettingsSheet: View {
                 Section("Pairing") {
                     Button {
                         dismiss()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(350))
                             showScanner = true
                         }
                     } label: {

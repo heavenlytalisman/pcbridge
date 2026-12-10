@@ -22,7 +22,7 @@ fn main() -> Result<()> {
         .build()?;
 
     let handle = rt.handle().clone();
-    let sink = WinClipboardSink::new(state.clone(), handle.clone());
+    let sink = WinClipboardSink::new(state.clone());
     let router = build_router(state.clone(), sink, MAX_UPLOAD_BYTES);
 
     let server_addr = SocketAddr::from(([0, 0, 0, 0], port));

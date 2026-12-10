@@ -1,3 +1,4 @@
+#if canImport(Darwin)
 import Foundation
 
 public enum BridgeClientError: Error, Sendable {
@@ -7,7 +8,7 @@ public enum BridgeClientError: Error, Sendable {
     case httpStatus(Int)
 }
 
-public actor BridgeClient {
+public final class BridgeClient: Sendable {
     public let endpoint: ServerEndpoint
     public let token: String
     private let session: URLSession
@@ -69,8 +70,17 @@ public actor BridgeClient {
         var req = authorizedRequest(url: url, method: "POST")
         req.setValue(mimeType, forHTTPHeaderField: "Content-Type")
         req.setValue(fileName, forHTTPHeaderField: "X-Filename")
-        req.httpBody = data
-        let (respData, resp) = try await session.data(for: req)
+        let (respData, resp) = try await session.upload(for: req, from: data)
+        try checkStatus(resp)
+        return try JSONDecoder().decode(FeedItem.self, from: respData)
+    }
+
+    public func uploadFile(fromFileURL fileURL: URL, fileName: String, mimeType: String) async throws -> FeedItem {
+        let url = endpoint.httpBaseURL.appendingPathComponent("api/files")
+        var req = authorizedRequest(url: url, method: "POST")
+        req.setValue(mimeType, forHTTPHeaderField: "Content-Type")
+        req.setValue(fileName, forHTTPHeaderField: "X-Filename")
+        let (respData, resp) = try await session.upload(for: req, fromFile: fileURL)
         try checkStatus(resp)
         return try JSONDecoder().decode(FeedItem.self, from: respData)
     }
@@ -91,3 +101,4 @@ public actor BridgeClient {
         return session.webSocketTask(with: req)
     }
 }
+#endif

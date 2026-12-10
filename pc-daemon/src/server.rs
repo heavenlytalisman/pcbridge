@@ -46,9 +46,11 @@ pub fn build_router(
     let protected = Router::new()
         .route("/ws", get(ws_handler))
         .route("/api/items", get(get_items).post(post_item))
-        .route("/api/files", post(post_file))
+        .route(
+            "/api/files",
+            post(post_file).layer(DefaultBodyLimit::disable()),
+        )
         .route("/api/files/{id}", get(get_file))
-        .layer(DefaultBodyLimit::disable())
         .route_layer(middleware::from_fn_with_state(shared.clone(), require_bearer));
 
     Router::new()
@@ -131,13 +133,23 @@ async fn post_item(
         }
     });
 
-    st.app.mark_incoming_hash(req.content.as_bytes()).await;
-    st.sink.on_text(&req.content);
-
+    st.app.mark_incoming_hash_sync(req.content.as_bytes());
     let should_open = req.open.unwrap_or(false) || st.app.auto_open_links().await;
-    if kind == ItemKind::Link && should_open && looks_like_url(&req.content) {
-        st.sink.on_open_url(req.content.trim());
-    }
+    let open_url = if kind == ItemKind::Link && should_open && looks_like_url(&req.content) {
+        Some(req.content.trim().to_string())
+    } else {
+        None
+    };
+
+    let sink = st.sink.clone();
+    let text_for_sink = req.content.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        sink.on_text(&text_for_sink);
+        if let Some(url) = open_url {
+            sink.on_open_url(&url);
+        }
+    })
+    .await;
 
     let item = match kind {
         ItemKind::Link => FeedItem::link(ItemSource::Iphone, req.content),
@@ -161,6 +173,27 @@ fn is_image_mime_or_name(mime: &str, file_name: &str) -> bool {
     )
 }
 
+struct TempFileGuard {
+    path: Option<std::path::PathBuf>,
+}
+
+impl TempFileGuard {
+    fn new(path: std::path::PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 async fn post_file(
     State(st): State<ServerState>,
     headers: HeaderMap,
@@ -168,7 +201,7 @@ async fn post_file(
 ) -> Response {
     let raw_name = headers
         .get("x-filename")
-        .and_then(|v| v.to_str().ok())
+        .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
         .unwrap_or("file.bin")
         .to_string();
     let mime = headers
@@ -185,6 +218,7 @@ async fn post_file(
         .app
         .received_dir()
         .join(format!(".pcbridge-tmp-{}", Uuid::new_v4()));
+    let mut tmp_guard = TempFileGuard::new(tmp_path.clone());
 
     let mut file = match tokio::fs::File::create(&tmp_path).await {
         Ok(f) => f,
@@ -202,7 +236,6 @@ async fn post_file(
             Ok(c) => c,
             Err(e) => {
                 drop(file);
-                let _ = tokio::fs::remove_file(&tmp_path).await;
                 return (StatusCode::BAD_REQUEST, format!("body stream error: {e}"))
                     .into_response();
             }
@@ -210,12 +243,10 @@ async fn post_file(
         total_bytes = total_bytes.saturating_add(chunk.len());
         if total_bytes > st.max_upload_bytes {
             drop(file);
-            let _ = tokio::fs::remove_file(&tmp_path).await;
             return (StatusCode::PAYLOAD_TOO_LARGE, "file exceeds upload limit").into_response();
         }
         if let Err(e) = file.write_all(&chunk).await {
             drop(file);
-            let _ = tokio::fs::remove_file(&tmp_path).await;
             return (StatusCode::INTERNAL_SERVER_ERROR, format!("write error: {e}"))
                 .into_response();
         }
@@ -223,7 +254,6 @@ async fn post_file(
 
     if let Err(e) = file.flush().await {
         drop(file);
-        let _ = tokio::fs::remove_file(&tmp_path).await;
         return (StatusCode::INTERNAL_SERVER_ERROR, format!("flush error: {e}")).into_response();
     }
     drop(file);
@@ -231,9 +261,9 @@ async fn post_file(
     let safe_name = sanitize_filename(&raw_name);
     let final_path = allocate_unique_path(st.app.received_dir(), &safe_name);
     if let Err(e) = tokio::fs::rename(&tmp_path, &final_path).await {
-        let _ = tokio::fs::remove_file(&tmp_path).await;
         return (StatusCode::INTERNAL_SERVER_ERROR, format!("rename error: {e}")).into_response();
     }
+    tmp_guard.disarm();
 
     let final_name = final_path
         .file_name()
@@ -248,12 +278,14 @@ async fn post_file(
     };
 
     st.app
-        .mark_incoming_hash(final_path.to_string_lossy().as_bytes())
-        .await;
-    match kind {
-        ItemKind::Image => st.sink.on_image_file(&final_path),
-        _ => st.sink.on_document_file(&final_path),
-    }
+        .mark_incoming_hash_sync(final_path.to_string_lossy().as_bytes());
+    let sink = st.sink.clone();
+    let sink_path = final_path.clone();
+    let _ = tokio::task::spawn_blocking(move || match kind {
+        ItemKind::Image => sink.on_image_file(&sink_path),
+        _ => sink.on_document_file(&sink_path),
+    })
+    .await;
 
     let item = FeedItem::file(
         ItemSource::Iphone,

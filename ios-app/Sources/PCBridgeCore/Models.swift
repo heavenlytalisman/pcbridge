@@ -85,18 +85,22 @@ public struct PairingPayload: Codable, Equatable, Sendable {
 public struct ServerEndpoint: Equatable, Sendable {
     public let host: String
     public let port: Int
+    public let httpBaseURL: URL
+    public let webSocketURL: URL
 
-    public init(host: String, port: Int) {
-        self.host = host
+    public init?(host: String, port: Int) {
+        guard (1...65535).contains(port) else { return nil }
+        let clean = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        let formatted = (clean.contains(":") && !clean.hasPrefix("[")) ? "[\(clean)]" : clean
+        guard let http = URL(string: "http://\(formatted):\(port)"),
+              let ws = URL(string: "ws://\(formatted):\(port)/ws") else {
+            return nil
+        }
+        self.host = clean
         self.port = port
-    }
-
-    public var httpBaseURL: URL {
-        URL(string: "http://\(host):\(port)")!
-    }
-
-    public var webSocketURL: URL {
-        URL(string: "ws://\(host):\(port)/ws")!
+        self.httpBaseURL = http
+        self.webSocketURL = ws
     }
 
     public static func resolve(
@@ -111,9 +115,7 @@ public struct ServerEndpoint: Equatable, Sendable {
             if let comps = URLComponents(string: normalized),
                let h = comps.host, !h.isEmpty {
                 let p = comps.port ?? fallbackPort
-                if (1...65535).contains(p) {
-                    return ServerEndpoint(host: h, port: p)
-                }
+                return ServerEndpoint(host: h, port: p)
             }
             return nil
         }
@@ -121,9 +123,7 @@ public struct ServerEndpoint: Equatable, Sendable {
         if let h = discoveredHost?.trimmingCharacters(in: .whitespacesAndNewlines),
            !h.isEmpty {
             let p = discoveredPort ?? fallbackPort
-            if (1...65535).contains(p) {
-                return ServerEndpoint(host: h, port: p)
-            }
+            return ServerEndpoint(host: h, port: p)
         }
         return nil
     }

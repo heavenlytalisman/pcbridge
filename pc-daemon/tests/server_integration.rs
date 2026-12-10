@@ -205,3 +205,50 @@ async fn oversized_upload_returns_413_and_leaves_no_partial_file() {
     let entries: Vec<_> = std::fs::read_dir(state.received_dir()).unwrap().collect();
     assert!(entries.is_empty(), "expected no partial files left on disk");
 }
+
+#[tokio::test]
+async fn upload_preserves_utf8_filename_and_sync_echo_mark_works_in_tokio() {
+    let (_dir, state, _sink, app) = setup(1024 * 1024);
+    // Verify synchronous echo marking does not panic inside Tokio async runtime
+    state.mark_incoming_hash_sync(b"img-bytes");
+    assert!(state.should_suppress_echo_sync(b"img-bytes"));
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/files")
+                .header("Authorization", "Bearer secret-token-123")
+                .header("X-Filename", "caf\u{00e9}\u{202f}shot.png".as_bytes())
+                .header("Content-Type", "image/png")
+                .body(Body::from(&b"png-bytes"[..]))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    let item: FeedItem = serde_json::from_slice(&body).unwrap();
+    assert_eq!(item.file_name.as_deref(), Some("caf\u{00e9}\u{202f}shot.png"));
+}
+
+#[tokio::test]
+async fn post_items_keeps_default_body_limit() {
+    let (_dir, _state, _sink, app) = setup(100 * 1024 * 1024);
+    // 3 MB JSON payload should be rejected by Axum's 2 MB default limit on /api/items
+    let huge_text = "a".repeat(3 * 1024 * 1024);
+    let payload = format!(r#"{{"kind":"text","content":"{huge_text}"}}"#);
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/items")
+                .header("Authorization", "Bearer secret-token-123")
+                .header("Content-Type", "application/json")
+                .body(Body::from(payload))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}

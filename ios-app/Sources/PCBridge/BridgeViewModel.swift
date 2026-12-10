@@ -89,15 +89,22 @@ public final class BridgeViewModel: ObservableObject {
             while !Task.isCancelled {
                 guard let self else { return }
                 let client = BridgeClient(endpoint: endpoint, token: currentToken)
-                let ws = await client.makeWebSocketTask()
+                let ws = client.makeWebSocketTask()
                 ws.resume()
-                self.isConnected = true
-                self.statusText = "\(self.pcName) (Connected)"
-                delay = 1_000_000_000
+                self.statusText = "\(self.pcName) (Connecting…)"
 
                 do {
                     while !Task.isCancelled {
-                        let message = try await ws.receive()
+                        let message = try await withTaskCancellationHandler {
+                            try await ws.receive()
+                        } onCancel: {
+                            ws.cancel(with: .goingAway, reason: nil)
+                        }
+                        if !self.isConnected {
+                            self.isConnected = true
+                            self.statusText = "\(self.pcName) (Connected)"
+                            delay = 1_000_000_000
+                        }
                         if case let .string(text) = message,
                            let decoded = try? WsIncomingMessage.decode(text: text) {
                             switch decoded {
@@ -174,12 +181,20 @@ public final class BridgeViewModel: ObservableObject {
         let granted = url.startAccessingSecurityScopedResource()
         defer { if granted { url.stopAccessingSecurityScopedResource() } }
         do {
-            let data = try Data(contentsOf: url)
+            let values = try url.resourceValues(forKeys: [.fileSizeKey])
+            if let size = values.fileSize, size > 104_857_600 {
+                showToast("File exceeds 100 MB limit")
+                return
+            }
             let name = url.lastPathComponent.isEmpty ? "document.bin" : url.lastPathComponent
             let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-            await upload(client: client, data: data, fileName: name, mimeType: mime)
+            _ = try await client.uploadFile(fromFileURL: url, fileName: name, mimeType: mime)
+            hapticSuccess()
+            showToast("Sent \(name)")
+        } catch BridgeClientError.payloadTooLarge {
+            showToast("File exceeds 100 MB limit")
         } catch {
-            showToast("Failed to read file")
+            showToast("Upload failed")
         }
     }
 
