@@ -12,6 +12,8 @@ pub struct Config {
     pub auto_open_links: bool,
     #[serde(default)]
     pub auto_sync_clipboard: bool,
+    #[serde(default)]
+    pub retention_hours: Option<u32>,
     pub received_dir: PathBuf,
 }
 
@@ -48,6 +50,7 @@ pub fn load_or_create(path: &Path) -> Result<Config> {
         token: hex::encode(bytes),
         auto_open_links: false,
         auto_sync_clipboard: false,
+        retention_hours: None,
         received_dir: default_received_dir(),
     };
     save(path, &cfg)?;

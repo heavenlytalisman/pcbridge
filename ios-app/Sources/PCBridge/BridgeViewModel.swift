@@ -21,6 +21,7 @@ public final class BridgeViewModel: ObservableObject {
     }
     @Published public private(set) var pcName: String
     @Published public private(set) var token: String
+    @Published public var retentionHours: Int = 0 // 0 = Never, 24, 72, 168, 720
     @Published public var previewFileURL: URL?
 
     private var lastHost: String?
@@ -339,6 +340,26 @@ public final class BridgeViewModel: ObservableObject {
             showToast("Cleared")
         } catch {
             showToast("Clear failed")
+        }
+    }
+
+    public func loadSettings() async {
+        guard let client = makeClient(silent: true) else { return }
+        if let settings = try? await client.fetchSettings() {
+            self.retentionHours = settings.retentionHours ?? 0
+        }
+    }
+
+    public func setRetentionHours(_ hours: Int) async {
+        self.retentionHours = hours
+        guard let client = makeClient(silent: true) else { return }
+        do {
+            let updated = try await client.updateRetentionHours(hours == 0 ? nil : hours)
+            self.retentionHours = updated.retentionHours ?? 0
+            hapticSuccess()
+            showToast(hours == 0 ? "Auto-clear off" : "Auto-clear updated")
+        } catch {
+            showToast("Failed to save setting")
         }
     }
 

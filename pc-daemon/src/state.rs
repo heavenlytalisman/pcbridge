@@ -99,6 +99,7 @@ struct Inner {
     files: HashMap<String, (PathBuf, String, String)>,
     auto_open_links: bool,
     auto_sync_clipboard: bool,
+    retention_hours: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -179,7 +180,18 @@ impl AppState {
         let (tx, _) = broadcast::channel(64);
         let auto_open_links = config.auto_open_links;
         let auto_sync_clipboard = config.auto_sync_clipboard;
-        let (items, files) = load_persisted_feed(&feed_path_for(&config_path));
+        let retention_hours = config.retention_hours;
+        let (mut items, mut files) = load_persisted_feed(&feed_path_for(&config_path));
+        if let Some(hours) = retention_hours {
+            let cutoff = now_ms() - (hours as i64) * 3_600_000;
+            items.retain(|it| {
+                let keep = it.created_at_ms >= cutoff;
+                if !keep {
+                    files.remove(&it.id);
+                }
+                keep
+            });
+        }
         Arc::new(Self {
             config,
             config_path,
@@ -188,6 +200,7 @@ impl AppState {
                 files,
                 auto_open_links,
                 auto_sync_clipboard,
+                retention_hours,
             }),
             echo_hashes: std::sync::Mutex::new(HashMap::new()),
             tx,
@@ -291,16 +304,18 @@ impl AppState {
         self.inner.read().await.auto_open_links
     }
 
-    pub async fn set_auto_open_links(&self, enabled: bool) -> Result<()> {
-        let auto_sync = {
-            let mut inner = self.inner.write().await;
-            inner.auto_open_links = enabled;
-            inner.auto_sync_clipboard
-        };
+    fn persist_config_snapshot(&self, inner: &Inner) -> Result<()> {
         let mut updated = self.config.clone();
-        updated.auto_open_links = enabled;
-        updated.auto_sync_clipboard = auto_sync;
+        updated.auto_open_links = inner.auto_open_links;
+        updated.auto_sync_clipboard = inner.auto_sync_clipboard;
+        updated.retention_hours = inner.retention_hours;
         config::save(&self.config_path, &updated)
+    }
+
+    pub async fn set_auto_open_links(&self, enabled: bool) -> Result<()> {
+        let mut inner = self.inner.write().await;
+        inner.auto_open_links = enabled;
+        self.persist_config_snapshot(&inner)
     }
 
     pub async fn auto_sync_clipboard(&self) -> bool {
@@ -308,15 +323,52 @@ impl AppState {
     }
 
     pub async fn set_auto_sync_clipboard(&self, enabled: bool) -> Result<()> {
-        let auto_open = {
+        let mut inner = self.inner.write().await;
+        inner.auto_sync_clipboard = enabled;
+        self.persist_config_snapshot(&inner)
+    }
+
+    pub async fn retention_hours(&self) -> Option<u32> {
+        self.inner.read().await.retention_hours
+    }
+
+    pub async fn set_retention_hours(&self, hours: Option<u32>) -> Result<usize> {
+        {
             let mut inner = self.inner.write().await;
-            inner.auto_sync_clipboard = enabled;
-            inner.auto_open_links
+            inner.retention_hours = hours;
+            self.persist_config_snapshot(&inner)?;
+        }
+        Ok(self.prune_expired().await)
+    }
+
+    pub async fn prune_expired(&self) -> usize {
+        let removed_ids: Vec<String> = {
+            let mut inner = self.inner.write().await;
+            let Some(hours) = inner.retention_hours else {
+                return 0;
+            };
+            let cutoff = now_ms() - (hours as i64) * 3_600_000;
+            let mut removed = Vec::new();
+            inner.items.retain(|it| {
+                let keep = it.created_at_ms >= cutoff;
+                if !keep {
+                    removed.push(it.id.clone());
+                }
+                keep
+            });
+            if !removed.is_empty() {
+                for id in &removed {
+                    inner.files.remove(id);
+                }
+                save_persisted_feed(&feed_path_for(&self.config_path), &inner.items, &inner.files);
+            }
+            removed
         };
-        let mut updated = self.config.clone();
-        updated.auto_open_links = auto_open;
-        updated.auto_sync_clipboard = enabled;
-        config::save(&self.config_path, &updated)
+        let count = removed_ids.len();
+        for id in removed_ids {
+            let _ = self.tx.send(FeedEvent::Deleted(id));
+        }
+        count
     }
 
     pub fn received_dir(&self) -> &Path {
@@ -337,6 +389,7 @@ mod tests {
             token: "t".into(),
             auto_open_links: false,
             auto_sync_clipboard: false,
+            retention_hours: None,
             received_dir: dir.path().into(),
         };
         let state = AppState::new(cfg, dir.path().join("config.json"));
@@ -359,6 +412,7 @@ mod tests {
             token: "t".into(),
             auto_open_links: false,
             auto_sync_clipboard: false,
+            retention_hours: None,
             received_dir: dir.path().into(),
         };
         let state = AppState::new(cfg, dir.path().join("config.json"));
@@ -376,6 +430,7 @@ mod tests {
             token: "t".into(),
             auto_open_links: false,
             auto_sync_clipboard: false,
+            retention_hours: None,
             received_dir: dir.path().into(),
         };
         let cfg_path = dir.path().join("config.json");
@@ -414,6 +469,7 @@ mod tests {
             token: "t".into(),
             auto_open_links: false,
             auto_sync_clipboard: false,
+            retention_hours: None,
             received_dir: dir.path().into(),
         };
         let cfg_path = dir.path().join("config.json");
@@ -438,6 +494,7 @@ mod tests {
             token: "t".into(),
             auto_open_links: false,
             auto_sync_clipboard: false,
+            retention_hours: None,
             received_dir: dir.path().into(),
         };
         let cfg_path = dir.path().join("config.json");
@@ -456,5 +513,30 @@ mod tests {
 
         let reloaded = AppState::new(cfg, cfg_path);
         assert_eq!(reloaded.recent_items().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn prune_expired_removes_items_older_than_retention_hours() {
+        let dir = tempdir().unwrap();
+        let cfg = Config {
+            port: 7878,
+            token: "t".into(),
+            auto_open_links: false,
+            auto_sync_clipboard: false,
+            retention_hours: Some(24),
+            received_dir: dir.path().into(),
+        };
+        let state = AppState::new(cfg, dir.path().join("config.json"));
+        let mut old = FeedItem::text(ItemSource::Pc, "stale".into());
+        old.created_at_ms -= 48 * 3_600_000;
+        let fresh = FeedItem::text(ItemSource::Pc, "fresh".into());
+        state.push_item(old, None).await;
+        state.push_item(fresh, None).await;
+
+        let pruned = state.prune_expired().await;
+        assert_eq!(pruned, 1);
+        let remaining = state.recent_items().await;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].content, "fresh");
     }
 }

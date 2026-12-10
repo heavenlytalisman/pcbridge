@@ -572,7 +572,7 @@ impl eframe::App for PCBridgeApp {
                     let qr_open = self.show_qr.load(Ordering::SeqCst);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let pair_btn = egui::Button::new(
-                            RichText::new(if qr_open { "Done" } else { "Pair" })
+                            RichText::new(if qr_open { "Done" } else { "Settings" })
                                 .size(12.0)
                                 .color(if qr_open { TEXT_PRIMARY } else { TEXT_SECONDARY }),
                         )
@@ -582,7 +582,7 @@ impl eframe::App for PCBridgeApp {
                             if qr_open { HAIRLINE_STRONG } else { HAIRLINE },
                         ))
                         .corner_radius(CornerRadius::same(8))
-                        .min_size(Vec2::new(58.0, 30.0));
+                        .min_size(Vec2::new(68.0, 30.0));
                         if ui.add(pair_btn).clicked() {
                             self.show_qr.store(!qr_open, Ordering::SeqCst);
                         }
@@ -591,7 +591,7 @@ impl eframe::App for PCBridgeApp {
 
                 ui.add_space(12.0);
 
-                // 2. Inline QR drawer
+                // 2. Inline Settings & QR drawer
                 if self.show_qr.load(Ordering::SeqCst) {
                     Frame::new()
                         .fill(CARD)
@@ -606,7 +606,7 @@ impl eframe::App for PCBridgeApp {
                                         .corner_radius(CornerRadius::same(10))
                                         .inner_margin(Margin::same(6))
                                         .show(ui, |ui| {
-                                            ui.image((tex.id(), Vec2::splat(110.0)));
+                                            ui.image((tex.id(), Vec2::splat(100.0)));
                                         });
                                 }
                                 ui.add_space(6.0);
@@ -639,6 +639,50 @@ impl eframe::App for PCBridgeApp {
                                         }
                                     });
                                 });
+                            });
+
+                            ui.add_space(10.0);
+                            let current_ret = self.rt.block_on(self.state.retention_hours());
+                            ui.label(
+                                RichText::new("Auto-clear recent")
+                                    .size(11.5)
+                                    .color(TEXT_SECONDARY),
+                            );
+                            ui.add_space(4.0);
+                            let opts: [(Option<u32>, &str); 5] = [
+                                (None, "Never"),
+                                (Some(24), "24h"),
+                                (Some(72), "3d"),
+                                (Some(168), "7d"),
+                                (Some(720), "30d"),
+                            ];
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                for (val, label) in opts {
+                                    let active = current_ret == val;
+                                    let btn = egui::Button::new(
+                                        RichText::new(label)
+                                            .size(11.5)
+                                            .color(if active { TEXT_PRIMARY } else { TEXT_MUTED }),
+                                    )
+                                    .fill(if active { RAISED } else { BG })
+                                    .stroke(Stroke::new(
+                                        1.0_f32,
+                                        if active { HAIRLINE_STRONG } else { HAIRLINE },
+                                    ))
+                                    .corner_radius(CornerRadius::same(6))
+                                    .min_size(Vec2::new(56.0, 26.0));
+                                    if ui.add(btn).clicked() {
+                                        let _ = self.rt.block_on(self.state.set_retention_hours(val));
+                                        self.set_toast(match val {
+                                            None => "Auto-clear off",
+                                            Some(24) => "Auto-clear: 24h",
+                                            Some(72) => "Auto-clear: 3 days",
+                                            Some(168) => "Auto-clear: 7 days",
+                                            Some(_) => "Auto-clear: 30 days",
+                                        });
+                                    }
+                                }
                             });
                         });
                     ui.add_space(12.0);

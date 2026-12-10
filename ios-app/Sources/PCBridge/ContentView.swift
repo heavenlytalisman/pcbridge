@@ -727,6 +727,19 @@ private struct SettingsSheet: View {
                     }
                 }
 
+                Section("Auto-clear recent") {
+                    Picker("Clear items older than", selection: Binding(
+                        get: { vm.retentionHours },
+                        set: { newVal in Task { await vm.setRetentionHours(newVal) } }
+                    )) {
+                        Text("Never").tag(0)
+                        Text("24 hours").tag(24)
+                        Text("3 days").tag(72)
+                        Text("7 days").tag(168)
+                        Text("30 days").tag(720)
+                    }
+                }
+
                 Section("Manual host (optional Tailscale IP)") {
                     TextField("100.64.0.5:7878", text: $vm.manualHost)
                         .font(.system(size: 14, design: .monospaced))
@@ -763,6 +776,7 @@ private struct SettingsSheet: View {
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
+            .task { await vm.loadSettings() }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }

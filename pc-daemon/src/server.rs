@@ -50,6 +50,7 @@ pub fn build_router(
             get(get_items).post(post_item).delete(clear_items_handler),
         )
         .route("/api/items/{id}", delete(delete_item_handler))
+        .route("/api/settings", get(get_settings).put(put_settings))
         .route(
             "/api/files",
             post(post_file).layer(DefaultBodyLimit::disable()),
@@ -135,6 +136,55 @@ async fn delete_item_handler(
 async fn clear_items_handler(State(st): State<ServerState>) -> StatusCode {
     st.app.clear_items().await;
     StatusCode::NO_CONTENT
+}
+
+#[derive(Serialize)]
+struct SettingsResponse {
+    retention_hours: Option<u32>,
+    auto_open_links: bool,
+    auto_sync_clipboard: bool,
+}
+
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
+#[derive(Deserialize)]
+struct UpdateSettingsRequest {
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    retention_hours: Option<Option<u32>>,
+    auto_open_links: Option<bool>,
+    auto_sync_clipboard: Option<bool>,
+}
+
+async fn get_settings(State(st): State<ServerState>) -> Json<SettingsResponse> {
+    Json(SettingsResponse {
+        retention_hours: st.app.retention_hours().await,
+        auto_open_links: st.app.auto_open_links().await,
+        auto_sync_clipboard: st.app.auto_sync_clipboard().await,
+    })
+}
+
+async fn put_settings(
+    State(st): State<ServerState>,
+    Json(req): Json<UpdateSettingsRequest>,
+) -> impl IntoResponse {
+    if let Some(hours) = req.retention_hours {
+        if let Err(e) = st.app.set_retention_hours(hours).await {
+            return (StatusCode::INTERNAL_SERVER_ERROR, format!("save error: {e}")).into_response();
+        }
+    }
+    if let Some(open) = req.auto_open_links {
+        let _ = st.app.set_auto_open_links(open).await;
+    }
+    if let Some(sync) = req.auto_sync_clipboard {
+        let _ = st.app.set_auto_sync_clipboard(sync).await;
+    }
+    get_settings(State(st)).await.into_response()
 }
 
 #[derive(Deserialize)]

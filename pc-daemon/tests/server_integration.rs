@@ -42,6 +42,7 @@ fn setup(max_upload_bytes: usize) -> (tempfile::TempDir, Arc<AppState>, Arc<Mock
         token: "secret-token-123".into(),
         auto_open_links: false,
         auto_sync_clipboard: false,
+        retention_hours: None,
         received_dir: dir.path().join("received"),
     };
     std::fs::create_dir_all(&cfg.received_dir).unwrap();
@@ -310,4 +311,48 @@ async fn delete_item_endpoint_removes_item_and_broadcasts_ws() {
         .await
         .unwrap();
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn settings_endpoint_updates_retention_and_prunes_old_items() {
+    let (_dir, state, _sink, app) = setup(1024 * 1024);
+    let mut old = FeedItem::text(pc_daemon::state::ItemSource::Pc, "old".into());
+    old.created_at_ms -= 48 * 3_600_000;
+    let fresh = FeedItem::text(pc_daemon::state::ItemSource::Pc, "new".into());
+    state.push_item(old, None).await;
+    state.push_item(fresh, None).await;
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/settings")
+                .header("Authorization", "Bearer secret-token-123")
+                .header("Content-Type", "application/json")
+                .body(Body::from(r#"{"retention_hours":24}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let remaining = state.recent_items().await;
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].content, "new");
+
+    let get_resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/settings")
+                .header("Authorization", "Bearer secret-token-123")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_resp.status(), StatusCode::OK);
+    let body = get_resp.into_body().collect().await.unwrap().to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["retention_hours"], 24);
 }

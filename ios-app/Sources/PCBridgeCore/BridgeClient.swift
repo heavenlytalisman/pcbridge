@@ -110,6 +110,25 @@ public final class BridgeClient: Sendable {
         try checkStatus(resp)
     }
 
+    public func fetchSettings() async throws -> BridgeSettings {
+        let url = endpoint.httpBaseURL.appendingPathComponent("api/settings")
+        let req = authorizedRequest(url: url, method: "GET")
+        let (data, resp) = try await session.data(for: req)
+        try checkStatus(resp)
+        return try JSONDecoder().decode(BridgeSettings.self, from: data)
+    }
+
+    public func updateRetentionHours(_ hours: Int?) async throws -> BridgeSettings {
+        let url = endpoint.httpBaseURL.appendingPathComponent("api/settings")
+        var req = authorizedRequest(url: url, method: "PUT")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let json = hours.map { "{\"retention_hours\":\($0)}" } ?? "{\"retention_hours\":null}"
+        req.httpBody = Data(json.utf8)
+        let (data, resp) = try await session.data(for: req)
+        try checkStatus(resp)
+        return try JSONDecoder().decode(BridgeSettings.self, from: data)
+    }
+
     public func makeWebSocketTask() -> URLSessionWebSocketTask {
         let req = authorizedRequest(url: endpoint.webSocketURL, method: "GET")
         return session.webSocketTask(with: req)

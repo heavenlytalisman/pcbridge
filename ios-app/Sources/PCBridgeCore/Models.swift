@@ -136,6 +136,24 @@ public struct ServerEndpoint: Equatable, Sendable {
     }
 }
 
+public struct BridgeSettings: Codable, Equatable, Sendable {
+    public let retentionHours: Int?
+    public let autoOpenLinks: Bool
+    public let autoSyncClipboard: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case retentionHours = "retention_hours"
+        case autoOpenLinks = "auto_open_links"
+        case autoSyncClipboard = "auto_sync_clipboard"
+    }
+
+    public init(retentionHours: Int?, autoOpenLinks: Bool = false, autoSyncClipboard: Bool = false) {
+        self.retentionHours = retentionHours
+        self.autoOpenLinks = autoOpenLinks
+        self.autoSyncClipboard = autoSyncClipboard
+    }
+}
+
 public struct FeedSection: Identifiable, Equatable, Sendable {
     public let id: String
     public let title: String

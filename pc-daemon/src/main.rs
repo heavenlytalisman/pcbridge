@@ -57,6 +57,16 @@ fn main() -> Result<()> {
     let pc_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PCBridge".to_string());
     let _mdns = register_service(port, &pc_name).ok();
 
+    // Background retention cleanup every 5 minutes
+    let prune_state = state.clone();
+    rt.spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(300));
+        loop {
+            interval.tick().await;
+            let _ = prune_state.prune_expired().await;
+        }
+    });
+
     spawn_clipboard_listener(state.clone(), handle.clone());
     run_native_miniplayer(state, handle)?;
     Ok(())
