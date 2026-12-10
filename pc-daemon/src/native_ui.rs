@@ -370,7 +370,7 @@ impl PCBridgeApp {
             lan_ip,
             category: Category::All,
             show_recent: false,
-            last_target_height: 244.0,
+            last_target_height: 268.0,
             draft: String::new(),
             show_qr,
             qr_texture,
@@ -787,10 +787,10 @@ impl eframe::App for PCBridgeApp {
                         .fill(CARD)
                         .stroke(Stroke::new(1.0_f32, HAIRLINE))
                         .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::symmetric(12, 8))
+                        .inner_margin(Margin::symmetric(12, 10))
                         .show(ui, |ui| {
                             ui.set_width((bar_w - 24.0).max(120.0));
-                            ui.horizontal(|ui| {
+                            ui.horizontal_centered(|ui| {
                                 ui.label(
                                     RichText::new("Recent")
                                         .size(12.5)
@@ -837,13 +837,13 @@ impl eframe::App for PCBridgeApp {
                     }
                 });
 
-                // Keep the miniplayer tightly sized when collapsed (no dead empty bottom band)
+                // Keep the miniplayer tightly sized with balanced 16px bottom breathing room
                 let target_h = if self.show_recent {
-                    560.0
+                    576.0
                 } else if self.show_qr.load(Ordering::SeqCst) {
-                    440.0
+                    468.0
                 } else {
-                    244.0
+                    268.0
                 };
                 if (self.last_target_height - target_h).abs() > 1.0 {
                     self.last_target_height = target_h;
@@ -1189,8 +1189,8 @@ pub fn run_native_miniplayer(state: Arc<AppState>, rt: tokio::runtime::Handle) -
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("PCBridge")
-            .with_inner_size([390.0, 244.0])
-            .with_min_inner_size([350.0, 220.0])
+            .with_inner_size([390.0, 268.0])
+            .with_min_inner_size([350.0, 256.0])
             .with_resizable(true),
         ..Default::default()
     };
