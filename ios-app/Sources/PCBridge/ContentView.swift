@@ -4,6 +4,59 @@ import PhotosUI
 import QuickLook
 import SwiftUI
 
+private enum Palette {
+    // Graphite neutral ramp (adaptive dark / light)
+    static let background = Color(uiColor: UIColor { tc in
+        tc.userInterfaceStyle == .dark ? UIColor(hex: 0x141415) : UIColor(hex: 0xFAFAFA)
+    })
+    static let card = Color(uiColor: UIColor { tc in
+        tc.userInterfaceStyle == .dark ? UIColor(hex: 0x19191B) : UIColor(hex: 0xFFFFFF)
+    })
+    static let raised = Color(uiColor: UIColor { tc in
+        tc.userInterfaceStyle == .dark ? UIColor(hex: 0x232325) : UIColor(hex: 0xF4F4F5)
+    })
+    static let textPrimary = Color(uiColor: UIColor { tc in
+        tc.userInterfaceStyle == .dark ? UIColor(hex: 0xEDEDED) : UIColor(hex: 0x171717)
+    })
+    static let textSecondary = Color(uiColor: UIColor { tc in
+        tc.userInterfaceStyle == .dark ? UIColor(hex: 0xA1A1A6) : UIColor(hex: 0x525252)
+    })
+    static let textMuted = Color(uiColor: UIColor { tc in
+        tc.userInterfaceStyle == .dark ? UIColor(hex: 0x85858B) : UIColor(hex: 0x737373)
+    })
+    static let hairline = textPrimary.opacity(0.08)
+    static let statusConnected = Color(uiColor: UIColor { tc in
+        tc.userInterfaceStyle == .dark ? UIColor(hex: 0x4CC38A) : UIColor(hex: 0x16A34A)
+    })
+    static let statusWaiting = Color(uiColor: UIColor { tc in
+        tc.userInterfaceStyle == .dark ? UIColor(hex: 0xD99B3C) : UIColor(hex: 0xB45309)
+    })
+    static let primaryFill = Color(uiColor: UIColor { tc in
+        tc.userInterfaceStyle == .dark ? UIColor(hex: 0xEDEDED) : UIColor(hex: 0x171717)
+    })
+    static let primaryLabel = Color(uiColor: UIColor { tc in
+        tc.userInterfaceStyle == .dark ? UIColor(hex: 0x141415) : UIColor(hex: 0xFAFAFA)
+    })
+}
+
+private extension UIColor {
+    convenience init(hex: UInt32) {
+        let r = CGFloat((hex >> 16) & 0xFF) / 255.0
+        let g = CGFloat((hex >> 8) & 0xFF) / 255.0
+        let b = CGFloat(hex & 0xFF) / 255.0
+        self.init(red: r, green: g, blue: b, alpha: 1.0)
+    }
+}
+
+private struct SubtlePressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
+            .opacity(configuration.isPressed ? 0.88 : 1.0)
+            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
+    }
+}
+
 public struct ContentView: View {
     @ObservedObject var vm: BridgeViewModel
     @State private var selectedPhoto: PhotosPickerItem?
@@ -18,86 +71,38 @@ public struct ContentView: View {
 
     public var body: some View {
         NavigationStack {
-            VStack(spacing: 12) {
-                HStack(spacing: 10) {
-                    Button {
-                        Task { await vm.pasteAndSend(openLink: false) }
-                    } label: {
-                        Label("Paste", systemImage: "doc.on.clipboard")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
+            ZStack {
+                Palette.background.ignoresSafeArea()
 
-                    Button {
-                        Task { await vm.pasteAndSend(openLink: true) }
-                    } label: {
-                        Image(systemName: "arrow.up.right.square")
-                    }
-                    .buttonStyle(.bordered)
-                    .accessibilityLabel("Paste and open link on PC")
-
-                    PhotosPicker(selection: $selectedPhoto, matching: .images) {
-                        Label("Photo", systemImage: "photo")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-
-                    Button {
-                        showFileImporter = true
-                    } label: {
-                        Label("File", systemImage: "doc")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
+                VStack(spacing: 16) {
+                    headerBar
+                    transferDock
+                    feedSection
                 }
-                .padding(.horizontal)
-
-                if vm.items.isEmpty {
-                    ContentUnavailableView(
-                        vm.isPaired ? "No recent items" : "Pair your PC",
-                        systemImage: vm.isPaired ? "tray" : "qrcode.viewfinder",
-                        description: Text(vm.isPaired
-                            ? "Copy text, screenshots, or files on your PC, or tap Paste / Photo / File above."
-                            : "Tap the gear icon to scan the QR code from your Windows system tray.")
-                    )
-                } else {
-                    List(vm.items) { item in
-                        FeedRow(item: item, vm: vm, onOpenURL: { url in openURL(url) })
-                    }
-                    .listStyle(.plain)
-                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
             }
-            .navigationTitle("PCBridge")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(vm.isConnected ? Color.green : Color.orange)
-                            .frame(width: 9, height: 9)
-                        Text(vm.statusText)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showSettings = true } label: {
-                        Image(systemName: "gearshape")
-                    }
-                }
-            }
+            .toolbar(.hidden, for: .navigationBar)
             .overlay(alignment: .bottom) {
                 if let toast = vm.toastMessage {
                     Text(toast)
-                        .font(.subheadline.weight(.medium))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Palette.textPrimary)
                         .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .padding(.bottom, 18)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .padding(.vertical, 12)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Palette.raised)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .stroke(Palette.hairline, lineWidth: 1)
+                                )
+                        )
+                        .padding(.bottom, 20)
+                        .transition(.opacity.combined(with: .offset(y: 8)))
                 }
             }
-            .animation(.easeInOut(duration: 0.2), value: vm.toastMessage)
+            .animation(.easeOut(duration: 0.18), value: vm.toastMessage)
             .onChange(of: selectedPhoto) { _, newValue in
                 guard let newValue else { return }
                 Task {
@@ -127,6 +132,225 @@ public struct ContentView: View {
             }
         }
     }
+
+    private var headerBar: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("PCBridge")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(Palette.textPrimary)
+
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(vm.isConnected ? Palette.statusConnected : Palette.statusWaiting)
+                        .frame(width: 8, height: 8)
+                    Text(connectionReadout)
+                        .font(.system(size: 12, weight: .regular, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(Palette.textMuted)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer()
+
+            Button {
+                showSettings = true
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 16, weight: .regular))
+                    .foregroundStyle(Palette.textSecondary)
+                    .frame(width: 36, height: 36)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Palette.card)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(Palette.hairline, lineWidth: 1)
+                            )
+                    )
+            }
+            .buttonStyle(SubtlePressStyle())
+            .accessibilityLabel("Settings")
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var connectionReadout: String {
+        if !vm.isPaired { return "Not paired" }
+        let port = vm.currentEndpoint?.port ?? 7878
+        if vm.isConnected {
+            return "\(vm.pcName) · \(port)"
+        }
+        return "\(vm.pcName) · reconnecting"
+    }
+
+    private var transferDock: some View {
+        VStack(spacing: 8) {
+            Button {
+                Task { await vm.pasteAndSend(openLink: false) }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.up.circle")
+                        .font(.system(size: 16, weight: .medium))
+                    Text("Paste to PC")
+                        .font(.system(size: 15, weight: .medium))
+                }
+                .foregroundStyle(Palette.primaryLabel)
+                .frame(maxWidth: .infinity)
+                .frame(height: 44)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Palette.primaryFill)
+                )
+            }
+            .buttonStyle(SubtlePressStyle())
+
+            HStack(spacing: 8) {
+                Button {
+                    Task { await vm.pasteAndSend(openLink: true) }
+                } label: {
+                    dockSecondaryLabel("Open link", systemImage: "arrow.up.right")
+                }
+                .buttonStyle(SubtlePressStyle())
+
+                PhotosPicker(selection: $selectedPhoto, matching: .images) {
+                    dockSecondaryLabel("Photo", systemImage: "photo")
+                }
+                .buttonStyle(SubtlePressStyle())
+
+                Button {
+                    showFileImporter = true
+                } label: {
+                    dockSecondaryLabel("File", systemImage: "doc")
+                }
+                .buttonStyle(SubtlePressStyle())
+            }
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Palette.card)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(Palette.hairline, lineWidth: 1)
+                )
+        )
+    }
+
+    private func dockSecondaryLabel(_ title: String, systemImage: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: systemImage)
+                .font(.system(size: 14, weight: .regular))
+                .foregroundStyle(Palette.textMuted)
+            Text(title)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Palette.textPrimary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 36)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Palette.raised)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(Palette.hairline, lineWidth: 1)
+                )
+        )
+    }
+
+    private var feedSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Recent")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Palette.textSecondary)
+                Spacer()
+                if !vm.items.isEmpty {
+                    Text("\(vm.items.count)")
+                        .font(.system(size: 12, weight: .regular, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(Palette.textMuted)
+                }
+            }
+            .padding(.horizontal, 4)
+
+            if vm.items.isEmpty {
+                emptyState
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(vm.items.enumerated()), id: \.element.id) { index, item in
+                            FeedRow(item: item, vm: vm, onOpenURL: { url in openURL(url) })
+                            if index < vm.items.count - 1 {
+                                Rectangle()
+                                    .fill(Palette.hairline)
+                                    .frame(height: 1)
+                                    .padding(.leading, 48)
+                            }
+                        }
+                    }
+                    .background(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(Palette.card)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .stroke(Palette.hairline, lineWidth: 1)
+                            )
+                    )
+                }
+                .scrollIndicators(.hidden)
+            }
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private var emptyState: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(vm.isPaired ? "Ready for transfers" : "Pair with your PC")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Palette.textPrimary)
+            Text(vm.isPaired
+                 ? "Copy text, a screenshot, or a file on your PC to see it here, or send from above."
+                 : "Open Settings to scan the QR code from your Windows system tray.")
+                .font(.system(size: 13, weight: .regular))
+                .foregroundStyle(Palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if !vm.isPaired {
+                Button {
+                    showScanner = true
+                } label: {
+                    Text("Scan QR code")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Palette.textPrimary)
+                        .padding(.horizontal, 12)
+                        .frame(height: 36)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Palette.raised)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .stroke(Palette.hairline, lineWidth: 1)
+                                )
+                        )
+                }
+                .buttonStyle(SubtlePressStyle())
+                .padding(.top, 4)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(20)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Palette.card)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(Palette.hairline, lineWidth: 1)
+                )
+        )
+    }
 }
 
 private struct FeedRow: View {
@@ -135,67 +359,110 @@ private struct FeedRow: View {
     let onOpenURL: (URL) -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(alignment: .center, spacing: 12) {
             Image(systemName: iconName)
-                .font(.title3)
-                .foregroundStyle(.tint)
-                .frame(width: 28)
+                .font(.system(size: 16, weight: .regular))
+                .foregroundStyle(Palette.textMuted)
+                .frame(width: 24, alignment: .center)
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(item.fileName ?? item.content)
-                    .font(.body)
+                    .font(.system(size: 14, weight: .regular))
+                    .foregroundStyle(Palette.textPrimary)
                     .lineLimit(2)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
 
-            Spacer()
+                HStack(spacing: 8) {
+                    Text(item.source == .pc ? "PC" : "iOS")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(Palette.textSecondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(Palette.raised)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .stroke(Palette.hairline, lineWidth: 1)
+                                )
+                        )
 
-            switch item.kind {
-            case .link:
-                if let url = URL(string: item.content) {
-                    Button("Open") { onOpenURL(url) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                    Text(metaText)
+                        .font(.system(size: 12, weight: .regular, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(Palette.textMuted)
                 }
-            case .image:
-                Button("Save") { Task { await vm.saveImageToPhotos(item) } }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-            case .file:
-                Button("Open") { Task { await vm.previewDocument(item) } }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-            case .text:
-                Button("Copy") { Task { await vm.copyItem(item) } }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
             }
+
+            Spacer(minLength: 8)
+
+            rowAction
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
         .contentShape(Rectangle())
         .onTapGesture {
             Task { await vm.copyItem(item) }
         }
     }
 
-    private var iconName: String {
+    @ViewBuilder
+    private var rowAction: some View {
         switch item.kind {
-        case .text: return "text.quote"
-        case .link: return "link"
-        case .image: return "photo"
-        case .file: return "doc.fill"
+        case .link:
+            if let url = URL(string: item.content) {
+                actionButton("Open") { onOpenURL(url) }
+            }
+        case .image:
+            actionButton("Save") { Task { await vm.saveImageToPhotos(item) } }
+        case .file:
+            actionButton("Open") { Task { await vm.previewDocument(item) } }
+        case .text:
+            actionButton("Copy") { Task { await vm.copyItem(item) } }
         }
     }
 
-    private var subtitle: String {
-        let origin = item.source == .pc ? "from PC" : "from iPhone"
+    private func actionButton(_ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Palette.textPrimary)
+                .padding(.horizontal, 12)
+                .frame(height: 32)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Palette.raised)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(Palette.hairline, lineWidth: 1)
+                        )
+                )
+        }
+        .buttonStyle(SubtlePressStyle())
+    }
+
+    private var iconName: String {
+        switch item.kind {
+        case .text: return "text.alignleft"
+        case .link: return "link"
+        case .image: return "photo"
+        case .file: return "doc"
+        }
+    }
+
+    private var metaText: String {
+        let time = Self.timeFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(item.createdAtMs) / 1000.0))
         if let bytes = item.sizeBytes {
             let formatted = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
-            return "\(origin) · \(formatted)"
+            return "\(formatted) · \(time)"
         }
-        return origin
+        return time
     }
+
+    private static let timeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
 }
 
 private struct SettingsSheet: View {
@@ -214,30 +481,32 @@ private struct SettingsSheet: View {
                             showScanner = true
                         }
                     } label: {
-                        Label("Scan PC QR Code", systemImage: "qrcode.viewfinder")
+                        Label("Scan PC QR code", systemImage: "qrcode.viewfinder")
                     }
                 }
 
-                Section("Network (Optional Tailscale / Manual Host)") {
-                    TextField("e.g. 100.64.0.5:7878 (blank = auto)", text: $vm.manualHost)
+                Section("Manual host (optional Tailscale IP)") {
+                    TextField("100.64.0.5:7878", text: $vm.manualHost)
+                        .font(.system(size: 14, design: .monospaced))
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 }
 
-                Section("Apple Shortcut Setup") {
+                Section("Apple Shortcut") {
                     if let ep = vm.currentEndpoint {
-                        Button("Copy Base URL (\(ep.httpBaseURL.absoluteString))") {
+                        Button("Copy base URL (\(ep.httpBaseURL.absoluteString))") {
                             UIPasteboard.general.string = ep.httpBaseURL.absoluteString
                         }
                     }
                     if vm.isPaired {
-                        Button("Copy Bearer Token") {
+                        Button("Copy bearer token") {
                             UIPasteboard.general.string = vm.token
                         }
                     }
                 }
             }
             .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }

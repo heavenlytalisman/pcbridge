@@ -62,24 +62,166 @@ pub fn render_pairing_qr_html(host: &str, port: u16, token: &str, name: &str) ->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Pair PCBridge — {safe_name}</title>
 <style>
-  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #0f172a; color: #f8fafc; display: grid; place-items: center; min-height: 100vh; margin: 0; }}
-  .card {{ background: #1e293b; padding: 28px 32px; border-radius: 16px; text-align: center; max-width: 380px; box-shadow: 0 20px 50px rgba(0,0,0,0.4); }}
-  .qr {{ background: #fff; padding: 14px; border-radius: 12px; display: inline-block; margin: 16px 0; }}
-  code {{ display: block; background: #0f172a; padding: 8px 10px; border-radius: 8px; font-size: 12px; word-break: break-all; color: #38bdf8; margin-top: 8px; }}
-  p {{ color: #94a3b8; font-size: 14px; margin: 6px 0; }}
+  :root {{
+    --bg: #141415;
+    --card: #19191b;
+    --raised: #232325;
+    --line: rgba(237, 237, 237, 0.08);
+    --text: #ededed;
+    --muted: #a1a1a6;
+    --subtle: #85858b;
+    --green: #4cc38a;
+  }}
+  * {{ box-sizing: border-box; }}
+  body {{
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    display: grid;
+    place-items: center;
+    min-height: 100vh;
+    margin: 0;
+    padding: 24px;
+    -webkit-font-smoothing: antialiased;
+  }}
+  .plate {{
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 24px;
+    width: 100%;
+    max-width: 360px;
+  }}
+  .head {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 16px;
+  }}
+  .title {{
+    font-size: 16px;
+    font-weight: 500;
+    margin: 0;
+  }}
+  .status {{
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 12px;
+    color: var(--subtle);
+    font-variant-numeric: tabular-nums;
+  }}
+  .dot {{
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--green);
+  }}
+  .sub {{
+    color: var(--muted);
+    font-size: 13px;
+    line-height: 20px;
+    margin: 0 0 20px;
+  }}
+  .qr-frame {{
+    background: #ffffff;
+    border-radius: 12px;
+    padding: 12px;
+    display: grid;
+    place-items: center;
+    margin-bottom: 20px;
+  }}
+  .qr-frame svg {{
+    display: block;
+    width: 240px;
+    height: 240px;
+  }}
+  .rows {{
+    display: grid;
+    gap: 8px;
+  }}
+  .row {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: var(--raised);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 8px 12px;
+  }}
+  .row-meta {{
+    min-width: 0;
+  }}
+  .row-label {{
+    font-size: 12px;
+    color: var(--subtle);
+    margin-bottom: 2px;
+  }}
+  .row-val {{
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 12px;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }}
+  button {{
+    flex-shrink: 0;
+    height: 32px;
+    padding: 0 12px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1), transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  }}
+  button:hover {{ background: #2c2c30; }}
+  button:active {{ transform: scale(0.98); }}
+  button:focus-visible {{ outline: 2px solid var(--text); outline-offset: 2px; }}
 </style>
 </head>
 <body>
-  <div class="card">
-    <h2 style="margin:0 0 6px;">Pair iPhone with {safe_name}</h2>
-    <p>Open PCBridge on your iPhone → Settings → Scan QR</p>
-    <div class="qr">{svg_markup}</div>
-    <p><strong>Endpoint:</strong> {safe_host}:{port}</p>
-    <p><strong>Token (for Apple Shortcut):</strong></p>
-    <code>{safe_token}</code>
-  </div>
+  <main class="plate">
+    <div class="head">
+      <h1 class="title">PCBridge</h1>
+      <span class="status"><span class="dot"></span>{safe_name}</span>
+    </div>
+    <p class="sub">Open PCBridge on your iPhone, open Settings, and scan this code to pair.</p>
+    <div class="qr-frame">{svg_markup}</div>
+    <div class="rows">
+      <div class="row">
+        <div class="row-meta">
+          <div class="row-label">Endpoint</div>
+          <div class="row-val" id="ep">{safe_host}:{port}</div>
+        </div>
+        <button type="button" onclick="copyText('http://{safe_host}:{port}', this)">Copy</button>
+      </div>
+      <div class="row">
+        <div class="row-meta">
+          <div class="row-label">Shortcut token</div>
+          <div class="row-val" id="tok">{safe_token}</div>
+        </div>
+        <button type="button" onclick="copyText('{safe_token}', this)">Copy</button>
+      </div>
+    </div>
+  </main>
+  <script>
+    function copyText(val, btn) {{
+      navigator.clipboard.writeText(val).then(() => {{
+        btn.textContent = 'Copied';
+        setTimeout(() => {{ btn.textContent = 'Copy'; }}, 1400);
+      }});
+    }}
+  </script>
 </body>
 </html>"#
     )
