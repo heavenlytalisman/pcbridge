@@ -492,6 +492,19 @@ public struct ContentView: View {
                 }
             }
 
+            if !showRecent {
+                AsciiStageView(isConnected: vm.isConnected)
+                    .background(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(Palette.card)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .stroke(Palette.hairline, lineWidth: 1)
+                            )
+                    )
+                    .padding(.top, 4)
+            }
+
             if showRecent {
                 categoryTabs
 
