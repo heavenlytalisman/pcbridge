@@ -121,6 +121,10 @@ public final class BridgeViewModel: ObservableObject {
                                 self.items.removeAll { $0.id == item.id }
                                 self.items.insert(item, at: 0)
                                 if self.items.count > 50 { self.items.removeLast() }
+                            case .deleted(let id):
+                                self.items.removeAll { $0.id == id }
+                            case .cleared:
+                                self.items.removeAll()
                             }
                         }
                     }
@@ -311,6 +315,30 @@ public final class BridgeViewModel: ObservableObject {
             self.previewFileURL = url
         } catch {
             showToast("Download failed")
+        }
+    }
+
+    public func deleteItem(_ item: FeedItem) async {
+        items.removeAll { $0.id == item.id }
+        guard let client = makeClient(silent: true) else { return }
+        do {
+            try await client.deleteItem(id: item.id)
+            hapticSuccess()
+            showToast("Deleted")
+        } catch {
+            showToast("Delete failed")
+        }
+    }
+
+    public func clearAllItems() async {
+        items.removeAll()
+        guard let client = makeClient(silent: true) else { return }
+        do {
+            try await client.clearItems()
+            hapticSuccess()
+            showToast("Cleared")
+        } catch {
+            showToast("Clear failed")
         }
     }
 

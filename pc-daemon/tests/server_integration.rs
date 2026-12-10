@@ -275,3 +275,39 @@ async fn ws_accepts_query_token_for_browser_miniplayer() {
     let snap = ws.next().await.unwrap().unwrap().into_text().unwrap();
     assert!(snap.contains("\"snapshot\""));
 }
+
+#[tokio::test]
+async fn delete_item_endpoint_removes_item_and_broadcasts_ws() {
+    let (_dir, state, _sink, app) = setup(1024 * 1024);
+    let item = FeedItem::text(pc_daemon::state::ItemSource::Pc, "to-delete".into());
+    let id = item.id.clone();
+    state.push_item(item, None).await;
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/items/{id}"))
+                .header("Authorization", "Bearer secret-token-123")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    assert!(state.recent_items().await.is_empty());
+
+    let missing = app
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/items/{id}"))
+                .header("Authorization", "Bearer secret-token-123")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+}

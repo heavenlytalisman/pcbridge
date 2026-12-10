@@ -449,6 +449,14 @@ public struct ContentView: View {
                         .monospacedDigit()
                         .foregroundStyle(Palette.textMuted)
                 }
+                if !vm.items.isEmpty {
+                    Button("Clear") {
+                        Task { await vm.clearAllItems() }
+                    }
+                    .font(.system(size: 12, weight: .regular))
+                    .foregroundStyle(Palette.textMuted)
+                    .padding(.leading, 8)
+                }
             }
             .padding(.horizontal, 4)
 
@@ -457,26 +465,38 @@ public struct ContentView: View {
             if filteredItems.isEmpty {
                 emptyState
             } else {
+                let sections = FeedItem.groupByRecency(filteredItems)
                 ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(Array(filteredItems.enumerated()), id: \.element.id) { index, item in
-                            FeedRow(item: item, vm: vm, onOpenURL: { url in openURL(url) })
-                            if index < filteredItems.count - 1 {
-                                Rectangle()
-                                    .fill(Palette.hairline)
-                                    .frame(height: 1)
-                                    .padding(.leading, 48)
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        ForEach(sections) { section in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(section.title)
+                                    .font(.system(size: 11, weight: .regular, design: .monospaced))
+                                    .foregroundStyle(Palette.textMuted)
+                                    .padding(.horizontal, 4)
+
+                                VStack(spacing: 0) {
+                                    ForEach(Array(section.items.enumerated()), id: \.element.id) { index, item in
+                                        FeedRow(item: item, vm: vm, onOpenURL: { url in openURL(url) })
+                                        if index < section.items.count - 1 {
+                                            Rectangle()
+                                                .fill(Palette.hairline)
+                                                .frame(height: 1)
+                                                .padding(.leading, 48)
+                                        }
+                                    }
+                                }
+                                .background(
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .fill(Palette.card)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                                .stroke(Palette.hairline, lineWidth: 1)
+                                        )
+                                )
                             }
                         }
                     }
-                    .background(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(Palette.card)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .stroke(Palette.hairline, lineWidth: 1)
-                            )
-                    )
                 }
                 .scrollIndicators(.hidden)
             }
@@ -604,7 +624,20 @@ private struct FeedRow: View {
 
             Spacer(minLength: 8)
 
-            rowAction
+            HStack(spacing: 6) {
+                rowAction
+                Button {
+                    Task { await vm.deleteItem(item) }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Palette.textMuted)
+                        .frame(width: 28, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Delete item")
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)

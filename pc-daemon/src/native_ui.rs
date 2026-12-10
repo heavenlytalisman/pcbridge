@@ -445,6 +445,60 @@ fn format_bytes(b: u64) -> String {
     }
 }
 
+const MS_24H: i64 = 24 * 3_600_000;
+
+fn format_date_label(epoch_ms: i64) -> String {
+    // Howard Hinnant's civil_from_days algorithm (UTC date, zero extra crate)
+    let days = epoch_ms.div_euclid(86_400_000);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    let month = match m {
+        1 => "Jan",
+        2 => "Feb",
+        3 => "Mar",
+        4 => "Apr",
+        5 => "May",
+        6 => "Jun",
+        7 => "Jul",
+        8 => "Aug",
+        9 => "Sep",
+        10 => "Oct",
+        11 => "Nov",
+        _ => "Dec",
+    };
+    format!("{month} {d}, {year}")
+}
+
+pub fn group_by_recency<'a>(items: &[&'a FeedItem], now_ms: i64) -> Vec<(String, Vec<&'a FeedItem>)> {
+    let mut sorted: Vec<&'a FeedItem> = items.to_vec();
+    sorted.sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms));
+
+    let mut groups: Vec<(String, Vec<&'a FeedItem>)> = Vec::new();
+    for item in sorted {
+        let label = if now_ms.saturating_sub(item.created_at_ms) <= MS_24H {
+            "Last 24 hours".to_string()
+        } else {
+            format_date_label(item.created_at_ms)
+        };
+        if let Some(last) = groups.last_mut() {
+            if last.0 == label {
+                last.1.push(item);
+                continue;
+            }
+        }
+        groups.push((label, vec![item]));
+    }
+    groups
+}
+
 fn format_age(created_at_ms: i64) -> String {
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -768,129 +822,178 @@ impl eframe::App for PCBridgeApp {
                                     return;
                                 }
 
-                                for (idx, item) in visible.iter().enumerate() {
-                                    let row_resp = Frame::new()
-                                        .inner_margin(Margin::symmetric(12, 10))
-                                        .show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                // Fixed-width muted type badge
-                                                let tag = match item.kind {
-                                                    ItemKind::Text => "TXT",
-                                                    ItemKind::Link => "URL",
-                                                    ItemKind::Image => "IMG",
-                                                    ItemKind::File => "DOC",
-                                                };
-                                                Frame::new()
-                                                    .fill(RAISED)
-                                                    .stroke(Stroke::new(1.0_f32, HAIRLINE))
-                                                    .corner_radius(CornerRadius::same(6))
-                                                    .show(ui, |ui| {
-                                                        ui.allocate_ui_with_layout(
-                                                            Vec2::new(34.0, 26.0),
-                                                            Layout::centered_and_justified(
-                                                                egui::Direction::LeftToRight,
-                                                            ),
-                                                            |ui| {
-                                                                ui.label(
-                                                                    RichText::new(tag)
-                                                                        .size(10.0)
-                                                                        .monospace()
-                                                                        .color(TEXT_MUTED),
-                                                                );
-                                                            },
-                                                        );
-                                                    });
+                                let now_ms = SystemTime::now()
+                                    .duration_since(UNIX_EPOCH)
+                                    .map(|d| d.as_millis() as i64)
+                                    .unwrap_or(0);
+                                let groups = group_by_recency(&visible, now_ms);
 
-                                                ui.add_space(4.0);
-
-                                                // Title + Meta
-                                                let text_w = (ui.available_width() - 68.0).max(80.0);
-                                                ui.allocate_ui(Vec2::new(text_w, 34.0), |ui| {
-                                                    ui.vertical(|ui| {
-                                                        ui.spacing_mut().item_spacing.y = 2.0;
-                                                        let full = item
-                                                            .file_name
-                                                            .as_deref()
-                                                            .unwrap_or(&item.content);
-                                                        let mut short: String =
-                                                            full.chars().take(32).collect();
-                                                        if full.chars().count() > 32 {
-                                                            short.push('…');
-                                                        }
-                                                        ui.label(
-                                                            RichText::new(short)
-                                                                .size(13.0)
-                                                                .color(TEXT_PRIMARY),
-                                                        )
-                                                        .on_hover_text(full);
-
-                                                        let origin = if item.source == ItemSource::Pc {
-                                                            "PC"
-                                                        } else {
-                                                            "iOS"
-                                                        };
-                                                        let age = format_age(item.created_at_ms);
-                                                        let meta = match item.size_bytes {
-                                                            Some(sz) => format!(
-                                                                "{origin} · {} · {age}",
-                                                                format_bytes(sz)
-                                                            ),
-                                                            None => format!("{origin} · {age}"),
-                                                        };
-                                                        ui.label(
-                                                            RichText::new(meta)
-                                                                .size(11.0)
-                                                                .monospace()
-                                                                .color(TEXT_MUTED),
-                                                        );
-                                                    });
-                                                });
-
-                                                // Action button
-                                                ui.with_layout(
-                                                    Layout::right_to_left(Align::Center),
-                                                    |ui| match item.kind {
-                                                        ItemKind::Link => {
-                                                            if quiet_button(ui, "Open", 26.0)
-                                                                .clicked()
-                                                            {
-                                                                open_with_shell(&item.content);
-                                                            }
-                                                        }
-                                                        ItemKind::Image | ItemKind::File => {
-                                                            if quiet_button(ui, "Open", 26.0)
-                                                                .clicked()
-                                                            {
-                                                                open_with_shell(
-                                                                    &self
-                                                                        .state
-                                                                        .received_dir()
-                                                                        .to_string_lossy(),
-                                                                );
-                                                            }
-                                                        }
-                                                        ItemKind::Text => {
-                                                            if quiet_button(ui, "Copy", 26.0)
-                                                                .clicked()
-                                                            {
-                                                                ctx.copy_text(item.content.clone());
-                                                                self.set_toast("Copied");
-                                                            }
-                                                        }
-                                                    },
-                                                );
-                                            });
+                                for (g_idx, (group_label, group_items)) in groups.iter().enumerate() {
+                                    if g_idx > 0 {
+                                        ui.add_space(6.0);
+                                    }
+                                    Frame::new()
+                                        .inner_margin(Margin {
+                                            left: 12,
+                                            right: 12,
+                                            top: 6,
+                                            bottom: 2,
                                         })
-                                        .response;
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new(group_label)
+                                                    .size(11.0)
+                                                    .monospace()
+                                                    .color(TEXT_MUTED),
+                                            );
+                                        });
 
-                                    // Quiet 1px hairline divider between rows
-                                    if idx + 1 < visible.len() {
-                                        let r = row_resp.rect;
-                                        ui.painter().hline(
-                                            (r.left() + 12.0)..=(r.right() - 12.0),
-                                            r.bottom(),
-                                            Stroke::new(1.0_f32, HAIRLINE),
-                                        );
+                                    for (idx, item) in group_items.iter().enumerate() {
+                                        let row_resp = Frame::new()
+                                            .inner_margin(Margin::symmetric(12, 10))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    // Fixed-width muted type badge
+                                                    let tag = match item.kind {
+                                                        ItemKind::Text => "TXT",
+                                                        ItemKind::Link => "URL",
+                                                        ItemKind::Image => "IMG",
+                                                        ItemKind::File => "DOC",
+                                                    };
+                                                    Frame::new()
+                                                        .fill(RAISED)
+                                                        .stroke(Stroke::new(1.0_f32, HAIRLINE))
+                                                        .corner_radius(CornerRadius::same(6))
+                                                        .show(ui, |ui| {
+                                                            ui.allocate_ui_with_layout(
+                                                                Vec2::new(34.0, 26.0),
+                                                                Layout::centered_and_justified(
+                                                                    egui::Direction::LeftToRight,
+                                                                ),
+                                                                |ui| {
+                                                                    ui.label(
+                                                                        RichText::new(tag)
+                                                                            .size(10.0)
+                                                                            .monospace()
+                                                                            .color(TEXT_MUTED),
+                                                                    );
+                                                                },
+                                                            );
+                                                        });
+
+                                                    ui.add_space(4.0);
+
+                                                    // Title + Meta
+                                                    let text_w = (ui.available_width() - 96.0).max(70.0);
+                                                    ui.allocate_ui(Vec2::new(text_w, 34.0), |ui| {
+                                                        ui.vertical(|ui| {
+                                                            ui.spacing_mut().item_spacing.y = 2.0;
+                                                            let full = item
+                                                                .file_name
+                                                                .as_deref()
+                                                                .unwrap_or(&item.content);
+                                                            let mut short: String =
+                                                                full.chars().take(28).collect();
+                                                            if full.chars().count() > 28 {
+                                                                short.push('…');
+                                                            }
+                                                            ui.label(
+                                                                RichText::new(short)
+                                                                    .size(13.0)
+                                                                    .color(TEXT_PRIMARY),
+                                                            )
+                                                            .on_hover_text(full);
+
+                                                            let origin = if item.source == ItemSource::Pc {
+                                                                "PC"
+                                                            } else {
+                                                                "iOS"
+                                                            };
+                                                            let age = format_age(item.created_at_ms);
+                                                            let meta = match item.size_bytes {
+                                                                Some(sz) => format!(
+                                                                    "{origin} · {} · {age}",
+                                                                    format_bytes(sz)
+                                                                ),
+                                                                None => format!("{origin} · {age}"),
+                                                            };
+                                                            ui.label(
+                                                                RichText::new(meta)
+                                                                    .size(11.0)
+                                                                    .monospace()
+                                                                    .color(TEXT_MUTED),
+                                                            );
+                                                        });
+                                                    });
+
+                                                    // Delete + Action buttons (right-to-left)
+                                                    ui.with_layout(
+                                                        Layout::right_to_left(Align::Center),
+                                                        |ui| {
+                                                            let del_btn = egui::Button::new(
+                                                                RichText::new("×")
+                                                                    .size(14.0)
+                                                                    .color(TEXT_MUTED),
+                                                            )
+                                                            .fill(Color32::TRANSPARENT)
+                                                            .stroke(Stroke::NONE)
+                                                            .min_size(Vec2::new(24.0, 26.0));
+                                                            if ui
+                                                                .add(del_btn)
+                                                                .on_hover_text("Delete")
+                                                                .clicked()
+                                                            {
+                                                                self.rt.block_on(
+                                                                    self.state.delete_item(&item.id),
+                                                                );
+                                                                self.set_toast("Deleted");
+                                                            }
+
+                                                            match item.kind {
+                                                                ItemKind::Link => {
+                                                                    if quiet_button(ui, "Open", 26.0)
+                                                                        .clicked()
+                                                                    {
+                                                                        open_with_shell(&item.content);
+                                                                    }
+                                                                }
+                                                                ItemKind::Image | ItemKind::File => {
+                                                                    if quiet_button(ui, "Open", 26.0)
+                                                                        .clicked()
+                                                                    {
+                                                                        open_with_shell(
+                                                                            &self
+                                                                                .state
+                                                                                .received_dir()
+                                                                                .to_string_lossy(),
+                                                                        );
+                                                                    }
+                                                                }
+                                                                ItemKind::Text => {
+                                                                    if quiet_button(ui, "Copy", 26.0)
+                                                                        .clicked()
+                                                                    {
+                                                                        ctx.copy_text(
+                                                                            item.content.clone(),
+                                                                        );
+                                                                        self.set_toast("Copied");
+                                                                    }
+                                                                }
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                            })
+                                            .response;
+
+                                        if idx + 1 < group_items.len() {
+                                            let r = row_resp.rect;
+                                            ui.painter().hline(
+                                                (r.left() + 12.0)..=(r.right() - 12.0),
+                                                r.bottom(),
+                                                Stroke::new(1.0_f32, HAIRLINE),
+                                            );
+                                        }
                                     }
                                 }
                             });
@@ -993,5 +1096,24 @@ mod tests {
         assert!(!Category::Links.matches(ItemKind::Text));
         assert!(Category::Images.matches(ItemKind::Image));
         assert!(Category::Docs.matches(ItemKind::File));
+    }
+
+    #[test]
+    fn group_by_recency_splits_last_24h_and_older_dates() {
+        let now_ms: i64 = 1_765_400_000_000; // 2025-12-10 ~20:53 UTC
+        let mut recent = FeedItem::text(ItemSource::Pc, "fresh".into());
+        recent.created_at_ms = now_ms - 3_600_000; // 1h ago
+        let mut old1 = FeedItem::text(ItemSource::Pc, "day1".into());
+        old1.created_at_ms = now_ms - 30 * 3_600_000; // 30h ago
+        let mut old2 = FeedItem::text(ItemSource::Pc, "day2".into());
+        old2.created_at_ms = now_ms - 72 * 3_600_000; // 3d ago
+
+        let items = vec![&recent, &old1, &old2];
+        let groups = group_by_recency(&items, now_ms);
+        assert_eq!(groups.len(), 3);
+        assert_eq!(groups[0].0, "Last 24 hours");
+        assert_eq!(groups[0].1.len(), 1);
+        assert_ne!(groups[1].0, "Last 24 hours");
+        assert_ne!(groups[1].0, groups[2].0);
     }
 }

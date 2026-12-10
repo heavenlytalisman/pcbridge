@@ -96,6 +96,20 @@ public final class BridgeClient: Sendable {
         return dest
     }
 
+    public func deleteItem(id: String) async throws {
+        let url = endpoint.httpBaseURL.appendingPathComponent("api/items/\(id)")
+        let req = authorizedRequest(url: url, method: "DELETE")
+        let (_, resp) = try await session.data(for: req)
+        try checkStatus(resp)
+    }
+
+    public func clearItems() async throws {
+        let url = endpoint.httpBaseURL.appendingPathComponent("api/items")
+        let req = authorizedRequest(url: url, method: "DELETE")
+        let (_, resp) = try await session.data(for: req)
+        try checkStatus(resp)
+    }
+
     public func makeWebSocketTask() -> URLSessionWebSocketTask {
         let req = authorizedRequest(url: endpoint.webSocketURL, method: "GET")
         return session.webSocketTask(with: req)

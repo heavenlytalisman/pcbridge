@@ -1,12 +1,12 @@
 use crate::config::{allocate_unique_path, sanitize_filename};
-use crate::state::{AppState, FeedItem, ItemKind, ItemSource};
+use crate::state::{AppState, FeedEvent, FeedItem, ItemKind, ItemSource};
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -45,7 +45,11 @@ pub fn build_router(
 
     let protected = Router::new()
         .route("/ws", get(ws_handler))
-        .route("/api/items", get(get_items).post(post_item))
+        .route(
+            "/api/items",
+            get(get_items).post(post_item).delete(clear_items_handler),
+        )
+        .route("/api/items/{id}", delete(delete_item_handler))
         .route(
             "/api/files",
             post(post_file).layer(DefaultBodyLimit::disable()),
@@ -115,6 +119,22 @@ async fn health_handler() -> Json<HealthResponse> {
 
 async fn get_items(State(st): State<ServerState>) -> Json<Vec<FeedItem>> {
     Json(st.app.recent_items().await)
+}
+
+async fn delete_item_handler(
+    State(st): State<ServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> StatusCode {
+    if st.app.delete_item(&id).await {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::NOT_FOUND
+    }
+}
+
+async fn clear_items_handler(State(st): State<ServerState>) -> StatusCode {
+    st.app.clear_items().await;
+    StatusCode::NO_CONTENT
 }
 
 #[derive(Deserialize)]
@@ -367,8 +387,17 @@ async fn handle_socket(socket: WebSocket, st: ServerState) {
     }
 
     let send_task = tokio::spawn(async move {
-        while let Ok(item) = rx.recv().await {
-            if let Ok(json) = serde_json::to_string(&item) {
+        while let Ok(event) = rx.recv().await {
+            let json = match event {
+                FeedEvent::Added(item) => serde_json::to_string(&item).ok(),
+                FeedEvent::Deleted(id) => {
+                    serde_json::to_string(&serde_json::json!({ "type": "deleted", "id": id })).ok()
+                }
+                FeedEvent::Cleared => {
+                    serde_json::to_string(&serde_json::json!({ "type": "cleared" })).ok()
+                }
+            };
+            if let Some(json) = json {
                 if sender.send(Message::Text(json.into())).await.is_err() {
                     break;
                 }

@@ -136,13 +136,66 @@ public struct ServerEndpoint: Equatable, Sendable {
     }
 }
 
+public struct FeedSection: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let title: String
+    public let items: [FeedItem]
+
+    public init(title: String, items: [FeedItem]) {
+        self.id = title
+        self.title = title
+        self.items = items
+    }
+}
+
+public extension FeedItem {
+    static func groupByRecency(
+        _ items: [FeedItem],
+        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) -> [FeedSection] {
+        let cutoffMs: Int64 = 24 * 3_600_000
+        let sorted = items.sorted { $0.createdAtMs > $1.createdAtMs }
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .none
+
+        var result: [FeedSection] = []
+        for item in sorted {
+            let label: String
+            if nowMs - item.createdAtMs <= cutoffMs {
+                label = "Last 24 hours"
+            } else {
+                let date = Date(timeIntervalSince1970: TimeInterval(item.createdAtMs) / 1000.0)
+                label = formatter.string(from: date)
+            }
+            if let last = result.last, last.title == label {
+                result[result.count - 1] = FeedSection(title: label, items: last.items + [item])
+            } else {
+                result.append(FeedSection(title: label, items: [item]))
+            }
+        }
+        return result
+    }
+}
+
 public enum WsIncomingMessage: Equatable, Sendable {
     case snapshot([FeedItem])
     case item(FeedItem)
+    case deleted(String)
+    case cleared
 
     private struct SnapshotEnvelope: Decodable {
         let type: String
         let items: [FeedItem]
+    }
+
+    private struct DeletedEnvelope: Decodable {
+        let type: String
+        let id: String
+    }
+
+    private struct TypeEnvelope: Decodable {
+        let type: String
     }
 
     public static func decode(text: String) throws -> WsIncomingMessage {
@@ -152,6 +205,14 @@ public enum WsIncomingMessage: Equatable, Sendable {
         if let snap = try? JSONDecoder().decode(SnapshotEnvelope.self, from: data),
            snap.type == "snapshot" {
             return .snapshot(snap.items)
+        }
+        if let del = try? JSONDecoder().decode(DeletedEnvelope.self, from: data),
+           del.type == "deleted" {
+            return .deleted(del.id)
+        }
+        if let env = try? JSONDecoder().decode(TypeEnvelope.self, from: data),
+           env.type == "cleared" {
+            return .cleared
         }
         let item = try JSONDecoder().decode(FeedItem.self, from: data)
         return .item(item)

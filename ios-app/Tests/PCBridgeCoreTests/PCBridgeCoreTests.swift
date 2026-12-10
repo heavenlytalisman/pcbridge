@@ -107,4 +107,23 @@ final class PCBridgeCoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: blobURL.path))
         XCTAssertEqual(store.load().count, 1)
     }
+
+    func testFeedItemGroupByRecencyAndWsDeleteMessages() throws {
+        let nowMs: Int64 = 1_765_400_000_000
+        let fresh = FeedItem(id: "1", kind: .text, source: .pc, content: "fresh", createdAtMs: nowMs - 3_600_000)
+        let old1 = FeedItem(id: "2", kind: .link, source: .pc, content: "https://a.com", createdAtMs: nowMs - 30 * 3_600_000)
+        let old2 = FeedItem(id: "3", kind: .file, source: .iphone, content: "doc.pdf", fileName: "doc.pdf", createdAtMs: nowMs - 72 * 3_600_000)
+
+        let sections = FeedItem.groupByRecency([old2, fresh, old1], nowMs: nowMs)
+        XCTAssertEqual(sections.count, 3)
+        XCTAssertEqual(sections[0].title, "Last 24 hours")
+        XCTAssertEqual(sections[0].items.map(\.id), ["1"])
+        XCTAssertNotEqual(sections[1].title, "Last 24 hours")
+        XCTAssertNotEqual(sections[1].title, sections[2].title)
+
+        let del = try WsIncomingMessage.decode(text: #"{"type":"deleted","id":"42"}"#)
+        XCTAssertEqual(del, .deleted("42"))
+        let clr = try WsIncomingMessage.decode(text: #"{"type":"cleared"}"#)
+        XCTAssertEqual(clr, .cleared)
+    }
 }

@@ -101,12 +101,19 @@ struct Inner {
     auto_sync_clipboard: bool,
 }
 
+#[derive(Debug, Clone)]
+pub enum FeedEvent {
+    Added(FeedItem),
+    Deleted(String),
+    Cleared,
+}
+
 pub struct AppState {
     config: Config,
     config_path: PathBuf,
     inner: RwLock<Inner>,
     echo_hashes: std::sync::Mutex<HashMap<[u8; 32], Instant>>,
-    tx: broadcast::Sender<FeedItem>,
+    tx: broadcast::Sender<FeedEvent>,
 }
 
 fn sha256(bytes: &[u8]) -> [u8; 32] {
@@ -208,7 +215,23 @@ impl AppState {
         inner.items.push_front(item.clone());
         save_persisted_feed(&feed_path_for(&self.config_path), &inner.items, &inner.files);
         drop(inner);
-        let _ = self.tx.send(item);
+        let _ = self.tx.send(FeedEvent::Added(item));
+    }
+
+    pub async fn delete_item(&self, id: &str) -> bool {
+        let mut inner = self.inner.write().await;
+        let before = inner.items.len();
+        inner.items.retain(|it| it.id != id);
+        let removed = inner.items.len() != before;
+        if removed {
+            inner.files.remove(id);
+            save_persisted_feed(&feed_path_for(&self.config_path), &inner.items, &inner.files);
+        }
+        drop(inner);
+        if removed {
+            let _ = self.tx.send(FeedEvent::Deleted(id.to_string()));
+        }
+        removed
     }
 
     pub async fn recent_items(&self) -> Vec<FeedItem> {
@@ -243,7 +266,7 @@ impl AppState {
         self.should_suppress_echo_sync(bytes)
     }
 
-    pub fn subscribe(&self) -> broadcast::Receiver<FeedItem> {
+    pub fn subscribe(&self) -> broadcast::Receiver<FeedEvent> {
         self.tx.subscribe()
     }
 
@@ -260,6 +283,8 @@ impl AppState {
         inner.items.clear();
         inner.files.clear();
         save_persisted_feed(&feed_path_for(&self.config_path), &inner.items, &inner.files);
+        drop(inner);
+        let _ = self.tx.send(FeedEvent::Cleared);
     }
 
     pub async fn auto_open_links(&self) -> bool {
@@ -403,5 +428,33 @@ mod tests {
 
         let reloaded = AppState::new(cfg, cfg_path);
         assert!(reloaded.recent_items().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn delete_item_removes_single_entry_and_persists() {
+        let dir = tempdir().unwrap();
+        let cfg = Config {
+            port: 7878,
+            token: "t".into(),
+            auto_open_links: false,
+            auto_sync_clipboard: false,
+            received_dir: dir.path().into(),
+        };
+        let cfg_path = dir.path().join("config.json");
+        let state = AppState::new(cfg.clone(), cfg_path.clone());
+        let a = FeedItem::text(ItemSource::Pc, "keep".into());
+        let b = FeedItem::text(ItemSource::Pc, "remove-me".into());
+        let b_id = b.id.clone();
+        state.push_item(a, None).await;
+        state.push_item(b, None).await;
+
+        assert!(state.delete_item(&b_id).await);
+        assert!(!state.delete_item(&b_id).await);
+        let remaining = state.recent_items().await;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].content, "keep");
+
+        let reloaded = AppState::new(cfg, cfg_path);
+        assert_eq!(reloaded.recent_items().await.len(), 1);
     }
 }
