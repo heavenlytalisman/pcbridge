@@ -319,6 +319,7 @@ struct PCBridgeApp {
     lan_ip: String,
     category: Category,
     show_recent: bool,
+    last_target_height: f32,
     draft: String,
     show_qr: Arc<AtomicBool>,
     qr_texture: Option<TextureHandle>,
@@ -369,6 +370,7 @@ impl PCBridgeApp {
             lan_ip,
             category: Category::All,
             show_recent: false,
+            last_target_height: 244.0,
             draft: String::new(),
             show_qr,
             qr_texture,
@@ -767,29 +769,56 @@ impl eframe::App for PCBridgeApp {
 
                 ui.add_space(14.0);
 
-                // 4. Recent Collapsible Header
+                // 4. Recent Collapsible Header (left-aligned label, right-aligned count + Show/Hide)
                 let visible: Vec<&FeedItem> = items
                     .iter()
                     .filter(|it| self.category.matches(it.kind))
                     .collect();
 
                 ui.horizontal(|ui| {
-                    let chevron = if self.show_recent { "▾" } else { "▸" };
-                    let toggle_w = if self.show_recent && !items.is_empty() {
+                    let bar_w = if self.show_recent && !items.is_empty() {
                         (ui.available_width() - 56.0).max(160.0)
                     } else {
                         ui.available_width()
                     };
-                    let toggle_btn = egui::Button::new(
-                        RichText::new(format!("{chevron}  Recent  ·  {}", items.len()))
-                            .size(12.5)
-                            .color(TEXT_SECONDARY),
-                    )
-                    .fill(CARD)
-                    .stroke(Stroke::new(1.0_f32, HAIRLINE))
-                    .corner_radius(CornerRadius::same(10))
-                    .min_size(Vec2::new(toggle_w, 34.0));
-                    if ui.add(toggle_btn).clicked() {
+
+                    let bar_id = ui.make_persistent_id("recent_toggle_bar");
+                    let bar_resp = Frame::new()
+                        .fill(CARD)
+                        .stroke(Stroke::new(1.0_f32, HAIRLINE))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.set_width((bar_w - 24.0).max(120.0));
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Recent")
+                                        .size(12.5)
+                                        .color(TEXT_PRIMARY),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(if self.show_recent { "Hide" } else { "Show" })
+                                            .size(11.5)
+                                            .color(TEXT_MUTED),
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(items.len().to_string())
+                                            .size(11.5)
+                                            .monospace()
+                                            .color(TEXT_SECONDARY),
+                                    );
+                                });
+                            });
+                        })
+                        .response;
+
+                    let click = ui.interact(bar_resp.rect, bar_id, Sense::click());
+                    if click.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if click.clicked() {
                         self.show_recent = !self.show_recent;
                     }
 
@@ -807,6 +836,22 @@ impl eframe::App for PCBridgeApp {
                         }
                     }
                 });
+
+                // Keep the miniplayer tightly sized when collapsed (no dead empty bottom band)
+                let target_h = if self.show_recent {
+                    560.0
+                } else if self.show_qr.load(Ordering::SeqCst) {
+                    440.0
+                } else {
+                    244.0
+                };
+                if (self.last_target_height - target_h).abs() > 1.0 {
+                    self.last_target_height = target_h;
+                    let cur_w = ctx.screen_rect().width().max(390.0);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
+                        cur_w, target_h,
+                    )));
+                }
 
                 if !self.show_recent {
                     return;
@@ -1144,8 +1189,8 @@ pub fn run_native_miniplayer(state: Arc<AppState>, rt: tokio::runtime::Handle) -
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("PCBridge")
-            .with_inner_size([390.0, 560.0])
-            .with_min_inner_size([350.0, 440.0])
+            .with_inner_size([390.0, 244.0])
+            .with_min_inner_size([350.0, 220.0])
             .with_resizable(true),
         ..Default::default()
     };
