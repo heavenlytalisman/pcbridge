@@ -7,12 +7,14 @@ edition = "2021"
 anyhow = "1"
 axum = { version = "0.8", features = ["ws", "multipart"] }
 directories = "6"
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
 futures-util = "0.3"
 hex = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
 mdns-sd = "0.13"
 qrcode = "0.14"
 rand = "0.9"
+rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

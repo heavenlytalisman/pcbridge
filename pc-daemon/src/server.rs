@@ -1,18 +1,15 @@
 use crate::config::{allocate_unique_path, sanitize_filename};
-use crate::mdns::detect_local_ipv4;
 use crate::state::{AppState, FeedItem, ItemKind, ItemSource};
-use crate::ui::render_miniplayer_html;
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as AxumPath, Request, State};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
-use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use tokio::io::AsyncWriteExt;
@@ -57,26 +54,9 @@ pub fn build_router(
         .route_layer(middleware::from_fn_with_state(shared.clone(), require_bearer));
 
     Router::new()
-        .route("/", get(index_handler))
         .route("/health", get(health_handler))
         .merge(protected)
         .with_state(shared)
-}
-
-async fn index_handler(State(st): State<ServerState>, req: Request) -> Response {
-    if let Some(ConnectInfo(addr)) = req.extensions().get::<ConnectInfo<SocketAddr>>() {
-        if !addr.ip().is_loopback() {
-            return (StatusCode::FORBIDDEN, "local access only").into_response();
-        }
-    }
-    let host = detect_local_ipv4();
-    let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".to_string());
-    let html = render_miniplayer_html(&host, st.app.port(), st.app.token(), &name);
-    (
-        [(header::CACHE_CONTROL, "no-store")],
-        Html(html),
-    )
-        .into_response()
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {

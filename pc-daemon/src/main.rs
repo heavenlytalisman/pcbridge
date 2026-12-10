@@ -4,9 +4,10 @@ use anyhow::Result;
 use pc_daemon::clipboard::{spawn_clipboard_listener, WinClipboardSink};
 use pc_daemon::config::{default_config_path, load_or_create};
 use pc_daemon::mdns::register_service;
+use pc_daemon::native_ui::run_native_miniplayer;
 use pc_daemon::server::{build_router, MAX_UPLOAD_BYTES};
 use pc_daemon::state::AppState;
-use pc_daemon::tray::{open_or_focus_miniplayer_window, run_tray_loop};
+use pc_daemon::tray::focus_existing_miniplayer_window;
 use std::ffi::OsStr;
 use std::net::SocketAddr;
 use std::os::windows::ffi::OsStrExt;
@@ -19,14 +20,14 @@ fn main() -> Result<()> {
     let cfg = load_or_create(&config_path)?;
     let port = cfg.port;
 
-    // Enforce single running instance; if already running, focus/open the miniplayer and exit.
+    // Enforce single running instance; if already running, restore/focus the native window and exit.
     let mutex_name: Vec<u16> = OsStr::new("Local\\PCBridgeSingleInstance")
         .encode_wide()
         .chain(Some(0))
         .collect();
     let _instance_mutex = unsafe { CreateMutexW(ptr::null(), 0, mutex_name.as_ptr()) };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        open_or_focus_miniplayer_window(port);
+        focus_existing_miniplayer_window();
         return Ok(());
     }
 
@@ -57,6 +58,6 @@ fn main() -> Result<()> {
     let _mdns = register_service(port, &pc_name).ok();
 
     spawn_clipboard_listener(state.clone(), handle.clone());
-    run_tray_loop(state, handle)?;
+    run_native_miniplayer(state, handle)?;
     Ok(())
 }

@@ -228,7 +228,7 @@ pub fn render_pairing_qr_html(host: &str, port: u16, token: &str, name: &str) ->
     )
 }
 
-fn open_with_shell(target: &str) {
+pub fn open_with_shell(target: &str) {
     let op: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
     let t: Vec<u16> = OsStr::new(target).encode_wide().chain(Some(0)).collect();
     unsafe {
@@ -243,14 +243,14 @@ fn open_with_shell(target: &str) {
     }
 }
 
-fn is_autostart_enabled() -> bool {
+pub fn is_autostart_enabled() -> bool {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     hkcu.open_subkey(RUN_REG_PATH)
         .and_then(|k| k.get_value::<String, _>(RUN_VALUE_NAME))
         .is_ok()
 }
 
-fn set_autostart(enabled: bool) -> Result<()> {
+pub fn set_autostart(enabled: bool) -> Result<()> {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let (key, _) = hkcu.create_subkey(RUN_REG_PATH)?;
     if enabled {
@@ -263,7 +263,7 @@ fn set_autostart(enabled: bool) -> Result<()> {
     Ok(())
 }
 
-fn make_tray_icon() -> Result<Icon> {
+pub fn make_tray_icon() -> Result<Icon> {
     let size = 16usize;
     let mut rgba = vec![0u8; size * size * 4];
     for y in 0..size {
@@ -295,6 +295,7 @@ pub fn focus_existing_miniplayer_window() -> bool {
     unsafe {
         let hwnd = FindWindowW(ptr::null(), title.as_ptr());
         if !hwnd.is_null() {
+            ShowWindow(hwnd, SW_SHOWNORMAL);
             ShowWindow(hwnd, SW_RESTORE);
             SetForegroundWindow(hwnd);
             return true;
