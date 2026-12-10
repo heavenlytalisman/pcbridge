@@ -8,40 +8,56 @@
   html, body {
     width: 100%;
     height: 100%;
-    background: transparent;
+    background: #19191b;
     overflow: hidden;
-    display: grid;
-    place-items: center;
     -webkit-user-select: none;
     user-select: none;
   }
   #wrap {
+    position: relative;
     width: 100%;
     height: 100%;
-    display: grid;
-    place-items: center;
-    padding: 8px;
-    transition: opacity 360ms ease-out;
+    overflow: hidden;
+    background: #19191b;
+    transition: opacity 420ms cubic-bezier(0.22, 1, 0.36, 1);
   }
   #stage {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
     font-family: Menlo, ui-monospace, "SF Mono", monospace;
-    line-height: 1.05;
+    line-height: 1;
     color: #ededed;
     white-space: pre;
     overflow: hidden;
-    display: grid;
-    place-items: center;
+    filter: saturate(0.86) contrast(1.04);
   }
   #stage canvas {
-    max-width: 100%;
-    max-height: 100%;
+    width: 100% !important;
+    height: 100% !important;
+    object-fit: cover;
     display: block;
-    border-radius: 8px;
+  }
+  /* Soft edge vignette so the halftone artwork blends cleanly into the Graphite card */
+  #vignette {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background:
+      linear-gradient(to bottom, rgba(25, 25, 27, 0.55) 0%, rgba(25, 25, 27, 0) 14%, rgba(25, 25, 27, 0) 84%, rgba(25, 25, 27, 0.65) 100%),
+      radial-gradient(ellipse at center, rgba(25, 25, 27, 0) 58%, rgba(25, 25, 27, 0.45) 100%);
   }
 </style>
 </head>
 <body>
-  <div id="wrap"><pre id="stage"></pre></div>
+  <div id="wrap">
+    <pre id="stage"></pre>
+    <div id="vignette"></div>
+  </div>
   <script type="module">
     import { play } from "./runtime/player.js";
 
@@ -63,14 +79,15 @@
     function fitStage(mod) {
       const cols = (mod.meta && mod.meta.width) || 96;
       const rows = (mod.meta && mod.meta.height) || 36;
-      const availW = Math.max(120, window.innerWidth - 16);
-      const availH = Math.max(100, window.innerHeight - 16);
+      const availW = Math.max(160, window.innerWidth);
+      const availH = Math.max(140, window.innerHeight);
       const isSquare = mod.meta && mod.meta.cell === "square";
       const cellW = isSquare ? 1.0 : 0.605;
       const cellH = isSquare ? 1.0 : 1.06;
+      // Cover-fit: pick the larger scale so the halftone canvas fills the full card height/width
       const pxByW = availW / (cols * cellW);
       const pxByH = availH / (rows * cellH);
-      const px = Math.max(3.2, Math.min(pxByW, pxByH, 11.0));
+      const px = Math.max(5.5, Math.min(Math.max(pxByW, pxByH), 14.0));
       stage.style.fontSize = px.toFixed(2) + "px";
     }
 
@@ -101,7 +118,7 @@
         currentIdx = others[Math.floor(Math.random() * others.length)];
         await loadPiece(currentIdx);
         wrap.style.opacity = "1";
-      }, 360);
+      }, 420);
     }, 20000);
   </script>
 </body>

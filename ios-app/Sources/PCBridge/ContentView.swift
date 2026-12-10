@@ -494,15 +494,15 @@ public struct ContentView: View {
 
             if !showRecent {
                 AsciiStageView(isConnected: vm.isConnected)
-                    .background(
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Palette.card)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(Palette.card)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .stroke(Palette.hairline, lineWidth: 1)
-                            )
+                            .stroke(Palette.hairline, lineWidth: 1)
                     )
                     .padding(.top, 4)
+                    .padding(.bottom, 8)
             }
 
             if showRecent {
