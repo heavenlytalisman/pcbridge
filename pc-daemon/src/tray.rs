@@ -1,6 +1,6 @@
 use crate::mdns::detect_local_ipv4;
 use crate::state::AppState;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use qrcode::render::svg;
 use qrcode::QrCode;
 use serde::Serialize;
@@ -284,7 +284,17 @@ fn make_tray_icon() -> Result<Icon> {
     Ok(Icon::from_rgba(rgba, size as u32, size as u32)?)
 }
 
+#[link(name = "ole32")]
+extern "system" {
+    fn CoInitializeEx(pv_reserved: *const std::ffi::c_void, dw_co_init: u32) -> i32;
+}
+
 pub fn run_tray_loop(state: Arc<AppState>, rt: tokio::runtime::Handle) -> Result<()> {
+    // Initialize STA COM for Windows Shell_NotifyIconW / tray-icon
+    unsafe {
+        let _ = CoInitializeEx(ptr::null(), 0x2);
+    }
+
     let menu = Menu::new();
     let item_pair = MenuItem::new("Pair iPhone (QR)", true, None);
     let initial_auto_open = rt.block_on(state.auto_open_links());
@@ -300,11 +310,32 @@ pub fn run_tray_loop(state: Arc<AppState>, rt: tokio::runtime::Handle) -> Result
     menu.append(&PredefinedMenuItem::separator())?;
     menu.append(&item_quit)?;
 
-    let _tray = TrayIconBuilder::new()
-        .with_menu(Box::new(menu))
-        .with_tooltip("PCBridge — Running")
-        .with_icon(make_tray_icon()?)
-        .build()?;
+    let icon = make_tray_icon().context("make_tray_icon failed")?;
+    let mut tray_opt = None;
+    for attempt in 0..3 {
+        let builder = TrayIconBuilder::new()
+            .with_menu(Box::new(menu.clone()))
+            .with_tooltip("PCBridge — Running")
+            .with_icon(icon.clone());
+        match builder.build() {
+            Ok(t) => {
+                tray_opt = Some(t);
+                break;
+            }
+            Err(_) if attempt < 2 => {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+            }
+            Err(_) => {
+                // Non-interactive / headless session: keep HTTP/WS/mDNS/clipboard alive without tray icon.
+                break;
+            }
+        }
+    }
+    let _tray = tray_opt;
+    if _tray.is_none() {
+        rt.block_on(std::future::pending::<()>());
+        return Ok(());
+    }
 
     let id_pair = item_pair.id().clone();
     let id_auto_open = item_auto_open.id().clone();
