@@ -1,0 +1,9 @@
+.superpowers/
+pc-daemon/target/
+ios-app/.build/
+ios-app/.swiftpm/
+ios-app/xtool/
+*.ipa
+*.xcuserstate
+.DS_Store
+Thumbs.db
