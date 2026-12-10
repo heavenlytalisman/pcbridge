@@ -1,0 +1,254 @@
+use crate::config::{self, Config};
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::{broadcast, RwLock};
+use uuid::Uuid;
+
+const RING_CAPACITY: usize = 50;
+const ECHO_TTL: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ItemKind {
+    Text,
+    Link,
+    Image,
+    File,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ItemSource {
+    Pc,
+    Iphone,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FeedItem {
+    pub id: String,
+    pub kind: ItemKind,
+    pub source: ItemSource,
+    pub content: String,
+    pub file_name: Option<String>,
+    pub mime_type: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub created_at_ms: i64,
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+impl FeedItem {
+    pub fn text(source: ItemSource, content: String) -> Self {
+        Self {
+            id: Uuid::new_v4().to_string(),
+            kind: ItemKind::Text,
+            source,
+            content,
+            file_name: None,
+            mime_type: None,
+            size_bytes: None,
+            created_at_ms: now_ms(),
+        }
+    }
+
+    pub fn link(source: ItemSource, content: String) -> Self {
+        Self {
+            id: Uuid::new_v4().to_string(),
+            kind: ItemKind::Link,
+            source,
+            content,
+            file_name: None,
+            mime_type: None,
+            size_bytes: None,
+            created_at_ms: now_ms(),
+        }
+    }
+
+    pub fn file(
+        source: ItemSource,
+        kind: ItemKind,
+        file_name: String,
+        mime_type: String,
+        size_bytes: u64,
+    ) -> Self {
+        Self {
+            id: Uuid::new_v4().to_string(),
+            kind,
+            source,
+            content: file_name.clone(),
+            file_name: Some(file_name),
+            mime_type: Some(mime_type),
+            size_bytes: Some(size_bytes),
+            created_at_ms: now_ms(),
+        }
+    }
+}
+
+struct Inner {
+    items: VecDeque<FeedItem>,
+    files: HashMap<String, (PathBuf, String, String)>,
+    echo_hashes: HashMap<[u8; 32], Instant>,
+    auto_open_links: bool,
+}
+
+pub struct AppState {
+    config: Config,
+    config_path: PathBuf,
+    inner: RwLock<Inner>,
+    tx: broadcast::Sender<FeedItem>,
+}
+
+fn sha256(bytes: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher.finalize().into()
+}
+
+impl AppState {
+    pub fn new(config: Config, config_path: PathBuf) -> Arc<Self> {
+        let (tx, _) = broadcast::channel(64);
+        let auto_open_links = config.auto_open_links;
+        Arc::new(Self {
+            config,
+            config_path,
+            inner: RwLock::new(Inner {
+                items: VecDeque::with_capacity(RING_CAPACITY),
+                files: HashMap::new(),
+                echo_hashes: HashMap::new(),
+                auto_open_links,
+            }),
+            tx,
+        })
+    }
+
+    pub async fn push_item(&self, item: FeedItem, local_path: Option<PathBuf>) {
+        let mut inner = self.inner.write().await;
+        if let Some(path) = local_path {
+            let name = item
+                .file_name
+                .clone()
+                .unwrap_or_else(|| "file.bin".to_string());
+            let mime = item
+                .mime_type
+                .clone()
+                .unwrap_or_else(|| "application/octet-stream".to_string());
+            inner.files.insert(item.id.clone(), (path, name, mime));
+        }
+        if inner.items.len() == RING_CAPACITY {
+            if let Some(evicted) = inner.items.pop_back() {
+                inner.files.remove(&evicted.id);
+            }
+        }
+        inner.items.push_front(item.clone());
+        drop(inner);
+        let _ = self.tx.send(item);
+    }
+
+    pub async fn recent_items(&self) -> Vec<FeedItem> {
+        self.inner.read().await.items.iter().cloned().collect()
+    }
+
+    pub async fn resolve_file_path(&self, id: &str) -> Option<(PathBuf, String, String)> {
+        self.inner.read().await.files.get(id).cloned()
+    }
+
+    pub async fn mark_incoming_hash(&self, bytes: &[u8]) {
+        let hash = sha256(bytes);
+        let now = Instant::now();
+        let mut inner = self.inner.write().await;
+        inner
+            .echo_hashes
+            .retain(|_, ts| now.duration_since(*ts) < ECHO_TTL);
+        inner.echo_hashes.insert(hash, now);
+    }
+
+    pub async fn should_suppress_echo(&self, bytes: &[u8]) -> bool {
+        let hash = sha256(bytes);
+        let now = Instant::now();
+        let mut inner = self.inner.write().await;
+        inner
+            .echo_hashes
+            .retain(|_, ts| now.duration_since(*ts) < ECHO_TTL);
+        inner.echo_hashes.remove(&hash).is_some()
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<FeedItem> {
+        self.tx.subscribe()
+    }
+
+    pub fn token(&self) -> &str {
+        &self.config.token
+    }
+
+    pub fn port(&self) -> u16 {
+        self.config.port
+    }
+
+    pub async fn auto_open_links(&self) -> bool {
+        self.inner.read().await.auto_open_links
+    }
+
+    pub async fn set_auto_open_links(&self, enabled: bool) -> Result<()> {
+        self.inner.write().await.auto_open_links = enabled;
+        let mut updated = self.config.clone();
+        updated.auto_open_links = enabled;
+        config::save(&self.config_path, &updated)
+    }
+
+    pub fn received_dir(&self) -> &Path {
+        &self.config.received_dir
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn ring_buffer_keeps_latest_50_newest_first() {
+        let dir = tempdir().unwrap();
+        let cfg = Config {
+            port: 7878,
+            token: "t".into(),
+            auto_open_links: false,
+            received_dir: dir.path().into(),
+        };
+        let state = AppState::new(cfg, dir.path().join("config.json"));
+        for i in 0..55 {
+            state
+                .push_item(FeedItem::text(ItemSource::Pc, format!("msg-{i}")), None)
+                .await;
+        }
+        let items = state.recent_items().await;
+        assert_eq!(items.len(), 50);
+        assert_eq!(items[0].content, "msg-54");
+        assert_eq!(items[49].content, "msg-5");
+    }
+
+    #[tokio::test]
+    async fn echo_dedup_suppresses_once_and_allows_subsequent_copy() {
+        let dir = tempdir().unwrap();
+        let cfg = Config {
+            port: 7878,
+            token: "t".into(),
+            auto_open_links: false,
+            received_dir: dir.path().into(),
+        };
+        let state = AppState::new(cfg, dir.path().join("config.json"));
+        state.mark_incoming_hash(b"hello from iphone").await;
+        assert!(state.should_suppress_echo(b"hello from iphone").await);
+        assert!(!state.should_suppress_echo(b"hello from iphone").await);
+        assert!(!state.should_suppress_echo(b"different text").await);
+    }
+}
