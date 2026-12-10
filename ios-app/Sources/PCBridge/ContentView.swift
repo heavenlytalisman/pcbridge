@@ -586,7 +586,21 @@ private struct SettingsSheet: View {
                         .autocorrectionDisabled()
                 }
 
-                Section("Apple Shortcut") {
+                Section("Share Sheet (WhatsApp / Safari / Photos)") {
+                    if let ep = vm.currentEndpoint, vm.isPaired {
+                        Button("Copy config for Share Sheet") {
+                            let payload = PairingPayload(
+                                host: ep.host,
+                                port: ep.port,
+                                token: vm.token,
+                                name: vm.pcName
+                            )
+                            if let data = try? JSONEncoder().encode(payload),
+                               let json = String(data: data, encoding: .utf8) {
+                                UIPasteboard.general.string = json
+                            }
+                        }
+                    }
                     if let ep = vm.currentEndpoint {
                         Button("Copy base URL (\(ep.httpBaseURL.absoluteString))") {
                             UIPasteboard.general.string = ep.httpBaseURL.absoluteString

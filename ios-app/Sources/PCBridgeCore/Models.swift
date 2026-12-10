@@ -64,6 +64,13 @@ public struct PairingPayload: Codable, Equatable, Sendable {
     public let token: String
     public let name: String
 
+    public init(host: String, port: Int, token: String, name: String) {
+        self.host = host
+        self.port = port
+        self.token = token
+        self.name = name
+    }
+
     public static func parse(qrString: String) throws -> PairingPayload {
         guard let data = qrString.data(using: .utf8),
               let decoded = try? JSONDecoder().decode(PairingPayload.self, from: data) else {
