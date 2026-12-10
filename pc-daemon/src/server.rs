@@ -71,13 +71,12 @@ async fn index_handler(State(st): State<ServerState>, req: Request) -> Response 
     }
     let host = detect_local_ipv4();
     let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".to_string());
-    Html(render_miniplayer_html(
-        &host,
-        st.app.port(),
-        st.app.token(),
-        &name,
-    ))
-    .into_response()
+    let html = render_miniplayer_html(&host, st.app.port(), st.app.token(), &name);
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Html(html),
+    )
+        .into_response()
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {

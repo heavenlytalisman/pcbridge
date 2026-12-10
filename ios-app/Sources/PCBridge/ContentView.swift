@@ -285,15 +285,19 @@ public struct ContentView: View {
                         Text(cat.label)
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(isSelected ? Palette.textPrimary : Palette.textMuted)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                         if cat != .all && count > 0 {
                             Text("\(count)")
                                 .font(.system(size: 11, weight: .regular, design: .monospaced))
                                 .monospacedDigit()
                                 .foregroundStyle(Palette.textMuted)
+                                .lineLimit(1)
                         }
                     }
                     .frame(maxWidth: .infinity)
                     .frame(height: 30)
+                    .contentShape(Rectangle())
                     .background(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .fill(isSelected ? Palette.raised : Color.clear)

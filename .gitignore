@@ -1,5 +1,6 @@
 .superpowers/
 pc-daemon/target/
+dist/
 ios-app/.build/
 ios-app/.swiftpm/
 ios-app/xtool/
