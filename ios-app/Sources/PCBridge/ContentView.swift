@@ -83,6 +83,7 @@ private enum FeedCategory: String, CaseIterable, Identifiable {
 public struct ContentView: View {
     @ObservedObject var vm: BridgeViewModel
     @State private var selectedCategory: FeedCategory = .all
+    @State private var draftInput: String = ""
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var showFileImporter = false
     @State private var showSettings = false
@@ -101,6 +102,9 @@ public struct ContentView: View {
                 VStack(spacing: 16) {
                     headerBar
                     transferDock
+                    if !vm.queuedItems.isEmpty {
+                        queuedSection
+                    }
                     feedSection
                 }
                 .padding(.horizontal, 16)
@@ -211,13 +215,57 @@ public struct ContentView: View {
 
     private var transferDock: some View {
         VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                TextField(vm.isConnected ? "Write note or link" : "Draft note or link (sends when PC connects)", text: $draftInput)
+                    .font(.system(size: 13, weight: .regular))
+                    .foregroundStyle(Palette.textPrimary)
+                    .padding(.horizontal, 12)
+                    .frame(height: 36)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Palette.raised)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(Palette.hairline, lineWidth: 1)
+                            )
+                    )
+                    .submitLabel(.send)
+                    .onSubmit {
+                        let text = draftInput
+                        draftInput = ""
+                        Task { await vm.sendDraftText(text) }
+                    }
+
+                Button {
+                    let text = draftInput
+                    draftInput = ""
+                    Task { await vm.sendDraftText(text) }
+                } label: {
+                    Text(vm.isConnected ? "Send" : "Queue")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Palette.textPrimary)
+                        .padding(.horizontal, 12)
+                        .frame(height: 36)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Palette.raised)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .stroke(Palette.hairline, lineWidth: 1)
+                                )
+                        )
+                }
+                .buttonStyle(SubtlePressStyle())
+                .disabled(draftInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
             Button {
                 Task { await vm.pasteAndSend(openLink: false) }
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: "arrow.up.circle")
+                    Image(systemName: vm.isConnected ? "arrow.up.circle" : "tray.and.arrow.up")
                         .font(.system(size: 16, weight: .medium))
-                    Text("Paste to PC")
+                    Text(vm.isConnected ? "Paste to PC" : "Queue clipboard")
                         .font(.system(size: 15, weight: .medium))
                 }
                 .foregroundStyle(Palette.primaryLabel)
@@ -319,6 +367,73 @@ public struct ContentView: View {
                         .stroke(Palette.hairline, lineWidth: 1)
                 )
         )
+    }
+
+    private var queuedSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                HStack(spacing: 6) {
+                    Text("Queued")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Palette.textSecondary)
+                    Text("\(vm.queuedItems.count)")
+                        .font(.system(size: 12, weight: .regular, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(Palette.statusWaiting)
+                }
+                Spacer()
+                if vm.isConnected {
+                    Button("Send now") {
+                        Task { await vm.flushQueue() }
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Palette.textPrimary)
+                } else {
+                    Text("Sends when PC connects")
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(Palette.textMuted)
+                }
+            }
+            .padding(.horizontal, 4)
+
+            VStack(spacing: 0) {
+                ForEach(Array(vm.queuedItems.enumerated()), id: \.element.id) { idx, q in
+                    HStack(spacing: 12) {
+                        Image(systemName: q.kind == .image ? "photo" : q.kind == .file ? "doc" : q.kind == .link ? "link" : "text.alignleft")
+                            .font(.system(size: 15, weight: .regular))
+                            .foregroundStyle(Palette.statusWaiting)
+                            .frame(width: 24)
+                        Text(q.displayTitle)
+                            .font(.system(size: 13, weight: .regular))
+                            .foregroundStyle(Palette.textPrimary)
+                            .lineLimit(1)
+                        Spacer()
+                        Button {
+                            vm.removeQueuedItem(q.id)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(Palette.textMuted)
+                                .frame(width: 28, height: 28)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    if idx < vm.queuedItems.count - 1 {
+                        Rectangle().fill(Palette.hairline).frame(height: 1).padding(.leading, 48)
+                    }
+                }
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Palette.card)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(Palette.hairline, lineWidth: 1)
+                    )
+            )
+        }
     }
 
     private var feedSection: some View {

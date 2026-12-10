@@ -77,4 +77,34 @@ final class PCBridgeCoreTests: XCTestCase {
             XCTFail("Expected live item")
         }
     }
+
+    func testOutboxStoreEnqueuesPersistsAndRemovesTextAndFiles() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcbridge-outbox-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = OutboxStore(directory: dir)
+        let q1 = try store.enqueueText("https://example.com", kind: .link, openLink: true)
+        let q2 = try store.enqueueFile(
+            data: Data("pdf-body".utf8),
+            fileName: "notes.pdf",
+            mimeType: "application/pdf",
+            kind: .file
+        )
+
+        // Reload from disk and verify FIFO order
+        let reloaded = OutboxStore(directory: dir).load()
+        XCTAssertEqual(reloaded.count, 2)
+        XCTAssertEqual(reloaded[0].id, q1.id)
+        XCTAssertEqual(reloaded[0].openLink, true)
+        XCTAssertEqual(reloaded[1].id, q2.id)
+        XCTAssertEqual(reloaded[1].fileName, "notes.pdf")
+
+        let blobURL = store.blobURL(for: q2.localBlobName!)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: blobURL.path))
+
+        store.remove(id: q2.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: blobURL.path))
+        XCTAssertEqual(store.load().count, 1)
+    }
 }

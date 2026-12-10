@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 @MainActor
 public final class BridgeViewModel: ObservableObject {
     @Published public private(set) var items: [FeedItem] = []
+    @Published public private(set) var queuedItems: [QueuedItem] = []
     @Published public private(set) var isConnected: Bool = false
     @Published public private(set) var statusText: String = "Searching for PC…"
     @Published public private(set) var toastMessage: String?
@@ -25,8 +26,10 @@ public final class BridgeViewModel: ObservableObject {
     private var lastHost: String?
     private var lastPort: Int
     private let browser = BonjourBrowser()
+    private let outbox = OutboxStore.defaultStore()
     private var cancellables = Set<AnyCancellable>()
     private var wsLoopTask: Task<Void, Never>?
+    private var isFlushingQueue = false
 
     public init() {
         self.token = KeychainStore.load(account: "token") ?? ""
@@ -34,6 +37,7 @@ public final class BridgeViewModel: ObservableObject {
         self.manualHost = KeychainStore.load(account: "manualHost") ?? ""
         self.lastHost = KeychainStore.load(account: "lastHost")
         self.lastPort = Int(KeychainStore.load(account: "lastPort") ?? "7878") ?? 7878
+        self.queuedItems = outbox.load()
 
         browser.$discoveredHost
             .combineLatest(browser.$discoveredPort, browser.$discoveredName)
@@ -104,6 +108,9 @@ public final class BridgeViewModel: ObservableObject {
                             self.isConnected = true
                             self.statusText = "\(self.pcName) (Connected)"
                             delay = 1_000_000_000
+                            Task { [weak self] in
+                                await self?.flushQueue()
+                            }
                         }
                         if case let .string(text) = message,
                            let decoded = try? WsIncomingMessage.decode(text: text) {
@@ -149,35 +156,40 @@ public final class BridgeViewModel: ObservableObject {
     }
 
     public func pasteAndSend(openLink: Bool = false) async {
-        guard let client = makeClient() else { return }
         let pb = UIPasteboard.general
 
         if let img = pb.image, let jpeg = img.jpegData(compressionQuality: 0.9) {
-            await upload(client: client, data: jpeg, fileName: "clipboard-\(timestamp()).jpg", mimeType: "image/jpeg")
+            await sendOrQueueFileData(jpeg, fileName: "clipboard-\(timestamp()).jpg", mimeType: "image/jpeg", kind: .image)
             return
         }
         if let url = pb.url {
-            await sendText(client: client, text: url.absoluteString, kind: .link, open: openLink)
+            await sendOrQueueText(url.absoluteString, kind: .link, open: openLink)
             return
         }
         if let str = pb.string, !str.isEmpty {
             let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
             let isURL = (trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://"))
                 && !trimmed.contains(where: \.isWhitespace)
-            await sendText(client: client, text: str, kind: isURL ? .link : .text, open: openLink && isURL)
+            await sendOrQueueText(str, kind: isURL ? .link : .text, open: openLink && isURL)
             return
         }
         showToast("Clipboard is empty")
     }
 
+    public func sendDraftText(_ text: String, openLink: Bool = false) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let isURL = (trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://"))
+            && !trimmed.contains(where: \.isWhitespace)
+        await sendOrQueueText(trimmed, kind: isURL ? .link : .text, open: openLink && isURL)
+    }
+
     public func sendPhotoData(_ rawData: Data) async {
-        guard let client = makeClient() else { return }
         let jpeg = UIImage(data: rawData)?.jpegData(compressionQuality: 0.9) ?? rawData
-        await upload(client: client, data: jpeg, fileName: "photo-\(timestamp()).jpg", mimeType: "image/jpeg")
+        await sendOrQueueFileData(jpeg, fileName: "photo-\(timestamp()).jpg", mimeType: "image/jpeg", kind: .image)
     }
 
     public func sendFile(url: URL) async {
-        guard let client = makeClient() else { return }
         let granted = url.startAccessingSecurityScopedResource()
         defer { if granted { url.stopAccessingSecurityScopedResource() } }
         do {
@@ -188,13 +200,68 @@ public final class BridgeViewModel: ObservableObject {
             }
             let name = url.lastPathComponent.isEmpty ? "document.bin" : url.lastPathComponent
             let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-            _ = try await client.uploadFile(fromFileURL: url, fileName: name, mimeType: mime)
+            let kind: ItemKind = mime.hasPrefix("image/") ? .image : .file
+
+            if isConnected, let client = makeClient(silent: true) {
+                do {
+                    _ = try await client.uploadFile(fromFileURL: url, fileName: name, mimeType: mime)
+                    hapticSuccess()
+                    showToast("Sent \(name)")
+                    return
+                } catch BridgeClientError.payloadTooLarge {
+                    showToast("File exceeds 100 MB limit")
+                    return
+                } catch BridgeClientError.unauthorized {
+                    showToast("Pairing token rejected")
+                    return
+                } catch {
+                    // Fall through to offline queue
+                }
+            }
+            _ = try outbox.enqueueFile(copyingFrom: url, fileName: name, mimeType: mime, kind: kind)
+            queuedItems = outbox.load()
             hapticSuccess()
-            showToast("Sent \(name)")
-        } catch BridgeClientError.payloadTooLarge {
-            showToast("File exceeds 100 MB limit")
+            showToast("Queued \(name)")
         } catch {
-            showToast("Upload failed")
+            showToast("Failed to queue file")
+        }
+    }
+
+    public func removeQueuedItem(_ id: String) {
+        outbox.remove(id: id)
+        queuedItems = outbox.load()
+    }
+
+    public func flushQueue() async {
+        guard !isFlushingQueue, isConnected, let client = makeClient(silent: true) else { return }
+        let pending = outbox.load()
+        guard !pending.isEmpty else { return }
+        isFlushingQueue = true
+        defer { isFlushingQueue = false }
+
+        var sentCount = 0
+        for item in pending {
+            do {
+                if let text = item.textContent {
+                    _ = try await client.sendText(text, kind: item.kind, open: item.openLink)
+                } else if let blob = item.localBlobName {
+                    let fileURL = outbox.blobURL(for: blob)
+                    _ = try await client.uploadFile(
+                        fromFileURL: fileURL,
+                        fileName: item.fileName ?? "file.bin",
+                        mimeType: item.mimeType ?? "application/octet-stream"
+                    )
+                }
+                outbox.remove(id: item.id)
+                queuedItems = outbox.load()
+                sentCount += 1
+            } catch {
+                break
+            }
+        }
+        if sentCount > 0 {
+            hapticSuccess()
+            showToast(sentCount == 1 ? "Sent 1 queued item" : "Sent \(sentCount) queued items")
         }
     }
 
@@ -247,33 +314,60 @@ public final class BridgeViewModel: ObservableObject {
         }
     }
 
-    private func makeClient() -> BridgeClient? {
+    private func makeClient(silent: Bool = false) -> BridgeClient? {
         guard isPaired, let ep = currentEndpoint else {
-            showToast("Not connected to PC")
+            if !silent { showToast("Not connected to PC") }
             return nil
         }
         return BridgeClient(endpoint: ep, token: token)
     }
 
-    private func sendText(client: BridgeClient, text: String, kind: ItemKind, open: Bool) async {
-        do {
-            _ = try await client.sendText(text, kind: kind, open: open)
+    private func sendOrQueueText(_ text: String, kind: ItemKind, open: Bool) async {
+        if isConnected, let client = makeClient(silent: true) {
+            do {
+                _ = try await client.sendText(text, kind: kind, open: open)
+                hapticSuccess()
+                showToast(open ? "Sent & opened on PC" : "Sent to PC")
+                return
+            } catch BridgeClientError.unauthorized {
+                showToast("Pairing token rejected")
+                return
+            } catch {
+                // Fall through to offline queue
+            }
+        }
+        if (try? outbox.enqueueText(text, kind: kind, openLink: open)) != nil {
+            queuedItems = outbox.load()
             hapticSuccess()
-            showToast(open ? "Sent & opened on PC" : "Sent to PC")
-        } catch {
-            showToast("Send failed")
+            showToast("Queued — sends when PC is online")
+        } else {
+            showToast("Failed to queue item")
         }
     }
 
-    private func upload(client: BridgeClient, data: Data, fileName: String, mimeType: String) async {
-        do {
-            _ = try await client.uploadFile(data: data, fileName: fileName, mimeType: mimeType)
+    private func sendOrQueueFileData(_ data: Data, fileName: String, mimeType: String, kind: ItemKind) async {
+        if isConnected, let client = makeClient(silent: true) {
+            do {
+                _ = try await client.uploadFile(data: data, fileName: fileName, mimeType: mimeType)
+                hapticSuccess()
+                showToast("Sent \(fileName)")
+                return
+            } catch BridgeClientError.payloadTooLarge {
+                showToast("File exceeds 100 MB limit")
+                return
+            } catch BridgeClientError.unauthorized {
+                showToast("Pairing token rejected")
+                return
+            } catch {
+                // Fall through to offline queue
+            }
+        }
+        if (try? outbox.enqueueFile(data: data, fileName: fileName, mimeType: mimeType, kind: kind)) != nil {
+            queuedItems = outbox.load()
             hapticSuccess()
-            showToast("Sent \(fileName)")
-        } catch BridgeClientError.payloadTooLarge {
-            showToast("File exceeds 100 MB limit")
-        } catch {
-            showToast("Upload failed")
+            showToast("Queued \(fileName)")
+        } else {
+            showToast("Failed to queue file")
         }
     }
 

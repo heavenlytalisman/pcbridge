@@ -114,16 +114,69 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
+#[derive(Serialize, Deserialize)]
+struct PersistedFeed {
+    items: Vec<FeedItem>,
+    files: HashMap<String, (PathBuf, String, String)>,
+}
+
+fn feed_path_for(config_path: &Path) -> PathBuf {
+    config_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("feed.json")
+}
+
+fn load_persisted_feed(path: &Path) -> (VecDeque<FeedItem>, HashMap<String, (PathBuf, String, String)>) {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return (VecDeque::with_capacity(RING_CAPACITY), HashMap::new());
+    };
+    let Ok(parsed) = serde_json::from_str::<PersistedFeed>(&raw) else {
+        return (VecDeque::with_capacity(RING_CAPACITY), HashMap::new());
+    };
+    let files: HashMap<_, _> = parsed
+        .files
+        .into_iter()
+        .filter(|(_, (p, _, _))| p.exists())
+        .collect();
+    let mut items = VecDeque::with_capacity(RING_CAPACITY);
+    for item in parsed.items.into_iter().take(RING_CAPACITY) {
+        if matches!(item.kind, ItemKind::Image | ItemKind::File) && !files.contains_key(&item.id) {
+            continue;
+        }
+        items.push_back(item);
+    }
+    (items, files)
+}
+
+fn save_persisted_feed(
+    path: &Path,
+    items: &VecDeque<FeedItem>,
+    files: &HashMap<String, (PathBuf, String, String)>,
+) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let payload = PersistedFeed {
+        items: items.iter().cloned().collect(),
+        files: files.clone(),
+    };
+    if let Ok(json) = serde_json::to_string(&payload) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
 impl AppState {
     pub fn new(config: Config, config_path: PathBuf) -> Arc<Self> {
         let (tx, _) = broadcast::channel(64);
         let auto_open_links = config.auto_open_links;
+        let (items, files) = load_persisted_feed(&feed_path_for(&config_path));
         Arc::new(Self {
             config,
             config_path,
             inner: RwLock::new(Inner {
-                items: VecDeque::with_capacity(RING_CAPACITY),
-                files: HashMap::new(),
+                items,
+                files,
                 auto_open_links,
             }),
             echo_hashes: std::sync::Mutex::new(HashMap::new()),
@@ -150,6 +203,7 @@ impl AppState {
             }
         }
         inner.items.push_front(item.clone());
+        save_persisted_feed(&feed_path_for(&self.config_path), &inner.items, &inner.files);
         drop(inner);
         let _ = self.tx.send(item);
     }
@@ -254,5 +308,42 @@ mod tests {
         assert!(state.should_suppress_echo(b"hello from iphone").await);
         assert!(!state.should_suppress_echo(b"hello from iphone").await);
         assert!(!state.should_suppress_echo(b"different text").await);
+    }
+
+    #[tokio::test]
+    async fn feed_persists_across_restart() {
+        let dir = tempdir().unwrap();
+        let cfg = Config {
+            port: 7878,
+            token: "t".into(),
+            auto_open_links: false,
+            received_dir: dir.path().into(),
+        };
+        let cfg_path = dir.path().join("config.json");
+        let file_path = dir.path().join("draft.pdf");
+        std::fs::write(&file_path, b"pdf-bytes").unwrap();
+
+        let state1 = AppState::new(cfg.clone(), cfg_path.clone());
+        state1
+            .push_item(FeedItem::text(ItemSource::Pc, "offline draft".into()), None)
+            .await;
+        let file_item = FeedItem::file(
+            ItemSource::Pc,
+            ItemKind::File,
+            "draft.pdf".into(),
+            "application/pdf".into(),
+            9,
+        );
+        let file_id = file_item.id.clone();
+        state1.push_item(file_item, Some(file_path.clone())).await;
+        drop(state1);
+
+        let state2 = AppState::new(cfg, cfg_path);
+        let items = state2.recent_items().await;
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].file_name.as_deref(), Some("draft.pdf"));
+        assert_eq!(items[1].content, "offline draft");
+        let resolved = state2.resolve_file_path(&file_id).await;
+        assert_eq!(resolved.map(|(p, _, _)| p), Some(file_path));
     }
 }
