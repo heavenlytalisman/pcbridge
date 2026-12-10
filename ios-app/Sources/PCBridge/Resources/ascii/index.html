@@ -29,6 +29,14 @@
     color: #ededed;
     white-space: pre;
     overflow: hidden;
+    display: grid;
+    place-items: center;
+  }
+  #stage canvas {
+    max-width: 100%;
+    max-height: 100%;
+    display: block;
+    border-radius: 8px;
   }
 </style>
 </head>
@@ -38,11 +46,13 @@
     import { play } from "./runtime/player.js";
 
     const PIECES = [
-      "./pieces/black-hole.js",
-      "./pieces/aurora-curtains.js",
-      "./pieces/wave-interference.js",
-      "./pieces/starfield-warp.js",
-      "./pieces/tesseract.js"
+      { path: "./pieces/aurora-cabin-snowfall.js", look: "dots" },
+      { path: "./pieces/alpine-lake-village.js", look: "dots" },
+      { path: "./pieces/autumn-pagoda-maples.js", look: "dots" },
+      { path: "./pieces/balloon-valley-sunrise.js", look: "dots" },
+      { path: "./pieces/bamboo-raft-karsts.js", look: "dots" },
+      { path: "./pieces/aurora-curtains.js", look: "dots" },
+      { path: "./pieces/black-hole.js", look: "dots" }
     ];
 
     const wrap = document.getElementById("wrap");
@@ -51,26 +61,30 @@
     let currentIdx = Math.floor(Math.random() * PIECES.length);
 
     function fitStage(mod) {
-      const cols = (mod.meta && mod.meta.width) || 80;
-      const rows = (mod.meta && mod.meta.height) || 30;
+      const cols = (mod.meta && mod.meta.width) || 96;
+      const rows = (mod.meta && mod.meta.height) || 36;
       const availW = Math.max(120, window.innerWidth - 16);
       const availH = Math.max(100, window.innerHeight - 16);
-      const pxByW = availW / (cols * 0.605);
-      const pxByH = availH / (rows * 1.06);
-      const px = Math.max(3.6, Math.min(pxByW, pxByH, 11.5));
+      const isSquare = mod.meta && mod.meta.cell === "square";
+      const cellW = isSquare ? 1.0 : 0.605;
+      const cellH = isSquare ? 1.0 : 1.06;
+      const pxByW = availW / (cols * cellW);
+      const pxByH = availH / (rows * cellH);
+      const px = Math.max(3.2, Math.min(pxByW, pxByH, 11.0));
       stage.style.fontSize = px.toFixed(2) + "px";
     }
 
     async function loadPiece(idx) {
       try {
-        const mod = await import(PIECES[idx]);
+        const entry = PIECES[idx];
+        const mod = await import(entry.path);
         if (stopCurrent) {
           stopCurrent();
           stopCurrent = null;
         }
         stage.innerHTML = "";
         fitStage(mod);
-        stopCurrent = play(stage, mod, { look: { look: "original" } });
+        stopCurrent = play(stage, mod, { look: { look: entry.look } });
       } catch (e) {
         stage.textContent = "";
       }
