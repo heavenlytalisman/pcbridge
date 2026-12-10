@@ -299,6 +299,43 @@ pub fn render_miniplayer_html(host: &str, port: u16, token: &str, name: &str) ->
     color: var(--muted);
     font-variant-numeric: tabular-nums;
   }}
+  .tabs {{
+    display: flex;
+    gap: 4px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 4px;
+  }}
+  .tab {{
+    flex: 1;
+    height: 28px;
+    padding: 0 6px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    cursor: pointer;
+    transition: background-color 140ms var(--ease), color 140ms var(--ease), border-color 140ms var(--ease);
+  }}
+  .tab:hover {{ color: var(--sec); }}
+  .tab.active {{
+    background: var(--raised);
+    border-color: var(--line);
+    color: var(--text);
+  }}
+  .tab-n {{
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 11px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }}
   .feed {{
     flex: 1;
     min-height: 0;
@@ -424,6 +461,14 @@ pub fn render_miniplayer_html(host: &str, port: u16, token: &str, name: &str) ->
     <span class="count" id="count">0</span>
   </div>
 
+  <div class="tabs" id="tabs" role="tablist" aria-label="Filter recent items">
+    <button type="button" class="tab active" data-cat="all" role="tab" aria-selected="true">All</button>
+    <button type="button" class="tab" data-cat="text" role="tab" aria-selected="false">Text</button>
+    <button type="button" class="tab" data-cat="link" role="tab" aria-selected="false">Links</button>
+    <button type="button" class="tab" data-cat="image" role="tab" aria-selected="false">Images</button>
+    <button type="button" class="tab" data-cat="file" role="tab" aria-selected="false">Docs</button>
+  </div>
+
   <main class="feed" id="feed">
     <div class="empty">Copy anything on your PC or send from your iPhone to see it here.</div>
   </main>
@@ -436,11 +481,13 @@ const TOKEN = {js_token};
 const LAN_ENDPOINT = {js_endpoint};
 const AUTH = {{ "Authorization": "Bearer " + TOKEN }};
 let items = [];
+let activeCat = "all";
 
 const shell = document.getElementById("shell");
 const dot = document.getElementById("dot");
 const feedEl = document.getElementById("feed");
 const countEl = document.getElementById("count");
+const tabsEl = document.getElementById("tabs");
 const toastEl = document.getElementById("toast");
 const qrBtn = document.getElementById("qrBtn");
 const qrPanel = document.getElementById("qrPanel");
@@ -487,14 +534,44 @@ function formatTime(ms) {{
   return d.toLocaleTimeString([], {{ hour: "2-digit", minute: "2-digit", hour12: false }});
 }}
 
+function renderTabs() {{
+  const counts = {{ all: items.length, text: 0, link: 0, image: 0, file: 0 }};
+  for (const it of items) {{
+    if (counts[it.kind] != null) counts[it.kind]++;
+  }}
+  const labels = {{ all: "All", text: "Text", link: "Links", image: "Images", file: "Docs" }};
+  for (const btn of tabsEl.querySelectorAll(".tab")) {{
+    const cat = btn.dataset.cat;
+    const isAct = cat === activeCat;
+    btn.classList.toggle("active", isAct);
+    btn.setAttribute("aria-selected", String(isAct));
+    const n = counts[cat] || 0;
+    btn.innerHTML = n > 0 && cat !== "all"
+      ? `${{labels[cat]}} <span class="tab-n">${{n}}</span>`
+      : labels[cat];
+  }}
+}}
+
+tabsEl.addEventListener("click", (e) => {{
+  const btn = e.target.closest(".tab");
+  if (!btn) return;
+  activeCat = btn.dataset.cat;
+  renderFeed();
+}});
+
 function renderFeed() {{
-  countEl.textContent = String(items.length);
-  if (!items.length) {{
-    feedEl.innerHTML = '<div class="empty">Copy anything on your PC or send from your iPhone to see it here.</div>';
+  renderTabs();
+  const visible = activeCat === "all" ? items : items.filter((it) => it.kind === activeCat);
+  countEl.textContent = String(visible.length);
+  if (!visible.length) {{
+    const msg = items.length
+      ? "No items in this category yet."
+      : "Copy anything on your PC or send from your iPhone to see it here.";
+    feedEl.innerHTML = `<div class="empty">${{msg}}</div>`;
     return;
   }}
   feedEl.innerHTML = "";
-  for (const item of items) {{
+  for (const item of visible) {{
     const row = document.createElement("div");
     row.className = "row";
 
@@ -649,5 +726,8 @@ mod tests {
         assert!(html.contains("192.168.1.4:7878"));
         assert!(html.contains("PLUG"));
         assert!(html.contains("/ws?token="));
+        assert!(html.contains("data-cat=\"link\""));
+        assert!(html.contains("data-cat=\"image\""));
+        assert!(html.contains("data-cat=\"file\""));
     }
 }

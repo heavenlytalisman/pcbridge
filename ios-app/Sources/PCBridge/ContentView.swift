@@ -57,8 +57,32 @@ private struct SubtlePressStyle: ButtonStyle {
     }
 }
 
+private enum FeedCategory: String, CaseIterable, Identifiable {
+    case all, text, link, image, file
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .all: return "All"
+        case .text: return "Text"
+        case .link: return "Links"
+        case .image: return "Images"
+        case .file: return "Docs"
+        }
+    }
+    func matches(_ item: FeedItem) -> Bool {
+        switch self {
+        case .all: return true
+        case .text: return item.kind == .text
+        case .link: return item.kind == .link
+        case .image: return item.kind == .image
+        case .file: return item.kind == .file
+        }
+    }
+}
+
 public struct ContentView: View {
     @ObservedObject var vm: BridgeViewModel
+    @State private var selectedCategory: FeedCategory = .all
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var showFileImporter = false
     @State private var showSettings = false
@@ -238,6 +262,61 @@ public struct ContentView: View {
         )
     }
 
+    private var filteredItems: [FeedItem] {
+        vm.items.filter { selectedCategory.matches($0) }
+    }
+
+    private func categoryCount(_ cat: FeedCategory) -> Int {
+        if cat == .all { return vm.items.count }
+        return vm.items.reduce(0) { $0 + (cat.matches($1) ? 1 : 0) }
+    }
+
+    private var categoryTabs: some View {
+        HStack(spacing: 4) {
+            ForEach(FeedCategory.allCases) { cat in
+                let isSelected = selectedCategory == cat
+                let count = categoryCount(cat)
+                Button {
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        selectedCategory = cat
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(cat.label)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(isSelected ? Palette.textPrimary : Palette.textMuted)
+                        if cat != .all && count > 0 {
+                            Text("\(count)")
+                                .font(.system(size: 11, weight: .regular, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(Palette.textMuted)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 30)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(isSelected ? Palette.raised : Color.clear)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .stroke(isSelected ? Palette.hairline : Color.clear, lineWidth: 1)
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(4)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Palette.card)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(Palette.hairline, lineWidth: 1)
+                )
+        )
+    }
+
     private var feedSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -245,8 +324,8 @@ public struct ContentView: View {
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Palette.textSecondary)
                 Spacer()
-                if !vm.items.isEmpty {
-                    Text("\(vm.items.count)")
+                if !filteredItems.isEmpty {
+                    Text("\(filteredItems.count)")
                         .font(.system(size: 12, weight: .regular, design: .monospaced))
                         .monospacedDigit()
                         .foregroundStyle(Palette.textMuted)
@@ -254,14 +333,16 @@ public struct ContentView: View {
             }
             .padding(.horizontal, 4)
 
-            if vm.items.isEmpty {
+            categoryTabs
+
+            if filteredItems.isEmpty {
                 emptyState
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(Array(vm.items.enumerated()), id: \.element.id) { index, item in
+                        ForEach(Array(filteredItems.enumerated()), id: \.element.id) { index, item in
                             FeedRow(item: item, vm: vm, onOpenURL: { url in openURL(url) })
-                            if index < vm.items.count - 1 {
+                            if index < filteredItems.count - 1 {
                                 Rectangle()
                                     .fill(Palette.hairline)
                                     .frame(height: 1)
@@ -286,11 +367,15 @@ public struct ContentView: View {
 
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(vm.isPaired ? "Ready for transfers" : "Pair with your PC")
+            Text(vm.isPaired
+                 ? (vm.items.isEmpty ? "Ready for transfers" : "No \(selectedCategory.label.lowercased()) yet")
+                 : "Pair with your PC")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(Palette.textPrimary)
             Text(vm.isPaired
-                 ? "Copy text, a screenshot, or a file on your PC to see it here, or send from above."
+                 ? (vm.items.isEmpty
+                    ? "Copy text, a screenshot, or a file on your PC to see it here, or send from above."
+                    : "Items in this category will appear here automatically.")
                  : "Open Settings to scan the QR code from your Windows system tray.")
                 .font(.system(size: 13, weight: .regular))
                 .foregroundStyle(Palette.textSecondary)
