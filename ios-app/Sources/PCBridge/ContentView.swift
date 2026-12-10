@@ -505,7 +505,7 @@ public struct ContentView: View {
                 }
             }
 
-            if !showRecent {
+            if !showRecent && !isDraftFocused {
                 AsciiStageView(
                     isConnected: vm.isConnected,
                     pcName: vm.pcName,
@@ -520,6 +520,7 @@ public struct ContentView: View {
                     )
                     .padding(.top, 4)
                     .padding(.bottom, 8)
+                    .transition(.opacity)
                     .onTapGesture { isDraftFocused = false }
             }
 
