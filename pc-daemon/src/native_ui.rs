@@ -24,8 +24,8 @@ const HOVER: Color32 = Color32::from_rgb(0x2C, 0x2C, 0x30);
 const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xED, 0xED, 0xED);
 const TEXT_SECONDARY: Color32 = Color32::from_rgb(0xA1, 0xA1, 0xA6);
 const TEXT_MUTED: Color32 = Color32::from_rgb(0x7E, 0x7E, 0x85);
-const HAIRLINE: Color32 = Color32::from_rgba_unmultiplied(237, 237, 237, 20);
-const HAIRLINE_STRONG: Color32 = Color32::from_rgba_unmultiplied(237, 237, 237, 42);
+const HAIRLINE: Color32 = Color32::from_rgba_premultiplied(20, 20, 20, 20);
+const HAIRLINE_STRONG: Color32 = Color32::from_rgba_premultiplied(42, 42, 42, 42);
 const GREEN: Color32 = Color32::from_rgb(0x4C, 0xC3, 0x8A);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
