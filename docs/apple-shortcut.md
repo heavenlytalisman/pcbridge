@@ -19,12 +19,12 @@ Because Free Apple IDs block iOS App Groups (and cap you at 3 App IDs/week), use
      - Request Body: **JSON**
        - `content`: `Shortcut Input` (Text)
        - `open`: `false` (or `true` if you want shared links to open automatically on PC)
-4. Under **Otherwise** (for Photos & Documents):
+4. Under **Otherwise** (for WhatsApp PDFs, Photos & Documents):
    - Add **Get Contents of URL**:
      - URL: `<Base URL>/api/files`
      - Method: **POST**
      - Headers:
        - `Authorization`: `Bearer <your-token>`
-       - `X-Filename`: `Shortcut Input` → tap variable → choose **Name** (with extension)
+       - `X-Filename`: `Shortcut Input` (tap variable → **Name**) followed by `.` followed by `Shortcut Input` (tap variable → **File Extension**)
      - Request Body: **File** → `Shortcut Input`
-5. Tap **Done**. Now **Send to PC** appears in Safari, Photos, Files, and every iOS Share Sheet.
+5. Tap **Done**. Now **Send to PC** appears in WhatsApp, Safari, Photos, Files, and every iOS Share Sheet.
