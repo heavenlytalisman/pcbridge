@@ -210,19 +210,19 @@ public struct ContentView: View {
                 Button {
                     Task { await vm.pasteAndSend(openLink: true) }
                 } label: {
-                    dockSecondaryLabel("Open link", systemImage: "arrow.up.right")
+                    DockSecondaryLabel(title: "Open link", systemImage: "arrow.up.right")
                 }
                 .buttonStyle(SubtlePressStyle())
 
                 PhotosPicker(selection: $selectedPhoto, matching: .images) {
-                    dockSecondaryLabel("Photo", systemImage: "photo")
+                    DockSecondaryLabel(title: "Photo", systemImage: "photo")
                 }
                 .buttonStyle(SubtlePressStyle())
 
                 Button {
                     showFileImporter = true
                 } label: {
-                    dockSecondaryLabel("File", systemImage: "doc")
+                    DockSecondaryLabel(title: "File", systemImage: "doc")
                 }
                 .buttonStyle(SubtlePressStyle())
             }
@@ -233,28 +233,6 @@ public struct ContentView: View {
                 .fill(Palette.card)
                 .overlay(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(Palette.hairline, lineWidth: 1)
-                )
-        )
-    }
-
-    private func dockSecondaryLabel(_ title: String, systemImage: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: systemImage)
-                .font(.system(size: 14, weight: .regular))
-                .foregroundStyle(Palette.textMuted)
-            Text(title)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Palette.textPrimary)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: 36)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Palette.raised)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .stroke(Palette.hairline, lineWidth: 1)
                 )
         )
@@ -347,6 +325,33 @@ public struct ContentView: View {
                 .fill(Palette.card)
                 .overlay(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(Palette.hairline, lineWidth: 1)
+                )
+        )
+    }
+}
+
+private struct DockSecondaryLabel: View {
+    let title: String
+    let systemImage: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: systemImage)
+                .font(.system(size: 14, weight: .regular))
+                .foregroundStyle(Palette.textMuted)
+            Text(title)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Palette.textPrimary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 36)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Palette.raised)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .stroke(Palette.hairline, lineWidth: 1)
                 )
         )
