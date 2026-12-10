@@ -41,6 +41,7 @@ fn setup(max_upload_bytes: usize) -> (tempfile::TempDir, Arc<AppState>, Arc<Mock
         port: 0,
         token: "secret-token-123".into(),
         auto_open_links: false,
+        auto_sync_clipboard: false,
         received_dir: dir.path().join("received"),
     };
     std::fs::create_dir_all(&cfg.received_dir).unwrap();

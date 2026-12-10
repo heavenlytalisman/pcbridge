@@ -98,6 +98,7 @@ struct Inner {
     items: VecDeque<FeedItem>,
     files: HashMap<String, (PathBuf, String, String)>,
     auto_open_links: bool,
+    auto_sync_clipboard: bool,
 }
 
 pub struct AppState {
@@ -170,6 +171,7 @@ impl AppState {
     pub fn new(config: Config, config_path: PathBuf) -> Arc<Self> {
         let (tx, _) = broadcast::channel(64);
         let auto_open_links = config.auto_open_links;
+        let auto_sync_clipboard = config.auto_sync_clipboard;
         let (items, files) = load_persisted_feed(&feed_path_for(&config_path));
         Arc::new(Self {
             config,
@@ -178,6 +180,7 @@ impl AppState {
                 items,
                 files,
                 auto_open_links,
+                auto_sync_clipboard,
             }),
             echo_hashes: std::sync::Mutex::new(HashMap::new()),
             tx,
@@ -252,14 +255,42 @@ impl AppState {
         self.config.port
     }
 
+    pub async fn clear_items(&self) {
+        let mut inner = self.inner.write().await;
+        inner.items.clear();
+        inner.files.clear();
+        save_persisted_feed(&feed_path_for(&self.config_path), &inner.items, &inner.files);
+    }
+
     pub async fn auto_open_links(&self) -> bool {
         self.inner.read().await.auto_open_links
     }
 
     pub async fn set_auto_open_links(&self, enabled: bool) -> Result<()> {
-        self.inner.write().await.auto_open_links = enabled;
+        let auto_sync = {
+            let mut inner = self.inner.write().await;
+            inner.auto_open_links = enabled;
+            inner.auto_sync_clipboard
+        };
         let mut updated = self.config.clone();
         updated.auto_open_links = enabled;
+        updated.auto_sync_clipboard = auto_sync;
+        config::save(&self.config_path, &updated)
+    }
+
+    pub async fn auto_sync_clipboard(&self) -> bool {
+        self.inner.read().await.auto_sync_clipboard
+    }
+
+    pub async fn set_auto_sync_clipboard(&self, enabled: bool) -> Result<()> {
+        let auto_open = {
+            let mut inner = self.inner.write().await;
+            inner.auto_sync_clipboard = enabled;
+            inner.auto_open_links
+        };
+        let mut updated = self.config.clone();
+        updated.auto_open_links = auto_open;
+        updated.auto_sync_clipboard = enabled;
         config::save(&self.config_path, &updated)
     }
 
@@ -280,6 +311,7 @@ mod tests {
             port: 7878,
             token: "t".into(),
             auto_open_links: false,
+            auto_sync_clipboard: false,
             received_dir: dir.path().into(),
         };
         let state = AppState::new(cfg, dir.path().join("config.json"));
@@ -301,6 +333,7 @@ mod tests {
             port: 7878,
             token: "t".into(),
             auto_open_links: false,
+            auto_sync_clipboard: false,
             received_dir: dir.path().into(),
         };
         let state = AppState::new(cfg, dir.path().join("config.json"));
@@ -317,6 +350,7 @@ mod tests {
             port: 7878,
             token: "t".into(),
             auto_open_links: false,
+            auto_sync_clipboard: false,
             received_dir: dir.path().into(),
         };
         let cfg_path = dir.path().join("config.json");
@@ -345,5 +379,29 @@ mod tests {
         assert_eq!(items[1].content, "offline draft");
         let resolved = state2.resolve_file_path(&file_id).await;
         assert_eq!(resolved.map(|(p, _, _)| p), Some(file_path));
+    }
+
+    #[tokio::test]
+    async fn clear_items_empties_feed_and_persists() {
+        let dir = tempdir().unwrap();
+        let cfg = Config {
+            port: 7878,
+            token: "t".into(),
+            auto_open_links: false,
+            auto_sync_clipboard: false,
+            received_dir: dir.path().into(),
+        };
+        let cfg_path = dir.path().join("config.json");
+        let state = AppState::new(cfg.clone(), cfg_path.clone());
+        state
+            .push_item(FeedItem::text(ItemSource::Pc, "junk".into()), None)
+            .await;
+        assert_eq!(state.recent_items().await.len(), 1);
+
+        state.clear_items().await;
+        assert!(state.recent_items().await.is_empty());
+
+        let reloaded = AppState::new(cfg, cfg_path);
+        assert!(reloaded.recent_items().await.is_empty());
     }
 }

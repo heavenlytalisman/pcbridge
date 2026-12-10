@@ -404,29 +404,48 @@ unsafe extern "system" fn wnd_proc(
 }
 
 async fn handle_clipboard_snapshot(state: Arc<AppState>, snap: ClipboardSnapshot) {
+    if !state.auto_sync_clipboard().await {
+        return;
+    }
+    push_clipboard_snapshot(state, snap, true).await;
+}
+
+pub async fn send_current_clipboard(state: Arc<AppState>) -> bool {
+    let Some(snap) = read_clipboard_snapshot() else {
+        return false;
+    };
+    push_clipboard_snapshot(state, snap, false).await
+}
+
+async fn push_clipboard_snapshot(
+    state: Arc<AppState>,
+    snap: ClipboardSnapshot,
+    check_echo: bool,
+) -> bool {
     match snap {
         ClipboardSnapshot::Text(text) => {
-            if state.should_suppress_echo(text.as_bytes()).await {
-                return;
+            if check_echo && state.should_suppress_echo(text.as_bytes()).await {
+                return false;
             }
             let item = match classify_text(&text) {
                 ItemKind::Link => FeedItem::link(ItemSource::Pc, text),
                 _ => FeedItem::text(ItemSource::Pc, text),
             };
             state.push_item(item, None).await;
+            true
         }
         ClipboardSnapshot::ImagePng(png) => {
-            if state.should_suppress_echo(&png).await {
-                return;
+            if check_echo && state.should_suppress_echo(&png).await {
+                return false;
             }
             let temp_dir = std::env::temp_dir().join("PCBridge");
             if tokio::fs::create_dir_all(&temp_dir).await.is_err() {
-                return;
+                return false;
             }
             let file_name = format!("screenshot-{}.png", &Uuid::new_v4().to_string()[..8]);
             let path = temp_dir.join(&file_name);
             if tokio::fs::write(&path, &png).await.is_err() {
-                return;
+                return false;
             }
             let item = FeedItem::file(
                 ItemSource::Pc,
@@ -436,11 +455,13 @@ async fn handle_clipboard_snapshot(state: Arc<AppState>, snap: ClipboardSnapshot
                 png.len() as u64,
             );
             state.push_item(item, Some(path)).await;
+            true
         }
         ClipboardSnapshot::Files(paths) => {
+            let mut pushed = false;
             for path in paths {
                 let key = path.to_string_lossy().to_string();
-                if state.should_suppress_echo(key.as_bytes()).await {
+                if check_echo && state.should_suppress_echo(key.as_bytes()).await {
                     continue;
                 }
                 let Ok(meta) = tokio::fs::metadata(&path).await else {
@@ -459,7 +480,9 @@ async fn handle_clipboard_snapshot(state: Arc<AppState>, snap: ClipboardSnapshot
                 let mime = guess_mime(&path).to_string();
                 let item = FeedItem::file(ItemSource::Pc, kind, name, mime, meta.len());
                 state.push_item(item, Some(path)).await;
+                pushed = true;
             }
+            pushed
         }
     }
 }

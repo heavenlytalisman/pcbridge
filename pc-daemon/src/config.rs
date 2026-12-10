@@ -10,6 +10,8 @@ pub struct Config {
     pub port: u16,
     pub token: String,
     pub auto_open_links: bool,
+    #[serde(default)]
+    pub auto_sync_clipboard: bool,
     pub received_dir: PathBuf,
 }
 
@@ -45,6 +47,7 @@ pub fn load_or_create(path: &Path) -> Result<Config> {
         port: 7878,
         token: hex::encode(bytes),
         auto_open_links: false,
+        auto_sync_clipboard: false,
         received_dir: default_received_dir(),
     };
     save(path, &cfg)?;

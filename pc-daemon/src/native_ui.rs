@@ -1,4 +1,4 @@
-use crate::clipboard::{classify_text, is_image_extension};
+use crate::clipboard::{classify_text, is_image_extension, send_current_clipboard};
 use crate::mdns::detect_local_ipv4;
 use crate::state::{AppState, FeedItem, ItemKind, ItemSource};
 use crate::tray::{is_autostart_enabled, make_tray_icon, open_with_shell, set_autostart};
@@ -196,10 +196,12 @@ struct TrayHandles {
     _tray: TrayIcon,
     id_open_ui: MenuId,
     id_pair: MenuId,
+    id_auto_sync: MenuId,
     id_auto_open: MenuId,
     id_open_dir: MenuId,
     id_autostart: MenuId,
     id_quit: MenuId,
+    item_auto_sync: CheckMenuItem,
     item_auto_open: CheckMenuItem,
     item_autostart: CheckMenuItem,
 }
@@ -208,6 +210,8 @@ fn init_tray(state: &Arc<AppState>, rt: &tokio::runtime::Handle) -> Option<TrayH
     let menu = Menu::new();
     let item_open_ui = MenuItem::new("Open PCBridge", true, None);
     let item_pair = MenuItem::new("Pair iPhone (QR)", true, None);
+    let initial_auto_sync = rt.block_on(state.auto_sync_clipboard());
+    let item_auto_sync = CheckMenuItem::new("Auto-sync PC Clipboard", true, initial_auto_sync, None);
     let initial_auto_open = rt.block_on(state.auto_open_links());
     let item_auto_open = CheckMenuItem::new("Auto-open Links", true, initial_auto_open, None);
     let item_open_dir = MenuItem::new("Open Received Folder", true, None);
@@ -216,6 +220,7 @@ fn init_tray(state: &Arc<AppState>, rt: &tokio::runtime::Handle) -> Option<TrayH
 
     menu.append(&item_open_ui).ok()?;
     menu.append(&item_pair).ok()?;
+    menu.append(&item_auto_sync).ok()?;
     menu.append(&item_auto_open).ok()?;
     menu.append(&item_open_dir).ok()?;
     menu.append(&item_autostart).ok()?;
@@ -234,10 +239,12 @@ fn init_tray(state: &Arc<AppState>, rt: &tokio::runtime::Handle) -> Option<TrayH
         _tray: tray,
         id_open_ui: item_open_ui.id().clone(),
         id_pair: item_pair.id().clone(),
+        id_auto_sync: item_auto_sync.id().clone(),
         id_auto_open: item_auto_open.id().clone(),
         id_open_dir: item_open_dir.id().clone(),
         id_autostart: item_autostart.id().clone(),
         id_quit: item_quit.id().clone(),
+        item_auto_sync,
         item_auto_open,
         item_autostart,
     })
@@ -382,6 +389,12 @@ impl PCBridgeApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            } else if ev.id == tray.id_auto_sync {
+                let checked = tray.item_auto_sync.is_checked();
+                let st = self.state.clone();
+                self.rt.spawn(async move {
+                    let _ = st.set_auto_sync_clipboard(checked).await;
+                });
             } else if ev.id == tray.id_auto_open {
                 let checked = tray.item_auto_open.is_checked();
                 let st = self.state.clone();
@@ -603,16 +616,31 @@ impl eframe::App for PCBridgeApp {
 
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
+                            let auto_sync = self.rt.block_on(self.state.auto_sync_clipboard());
                             ui.label(
-                                RichText::new("Drop files here or press Ctrl+C")
-                                    .size(11.5)
-                                    .color(TEXT_MUTED),
+                                RichText::new(if auto_sync {
+                                    "Auto-sync on · drop files or Ctrl+C"
+                                } else {
+                                    "Drop files here or paste clipboard"
+                                })
+                                .size(11.5)
+                                .color(TEXT_MUTED),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if quiet_button(ui, "Attach file", 26.0).clicked() {
                                     if let Some(files) = rfd::FileDialog::new().pick_files() {
                                         self.push_files(files);
                                     }
+                                }
+                                if quiet_button(ui, "Paste", 26.0).clicked() {
+                                    let sent = self
+                                        .rt
+                                        .block_on(send_current_clipboard(self.state.clone()));
+                                    self.set_toast(if sent {
+                                        "Sent clipboard"
+                                    } else {
+                                        "Clipboard is empty"
+                                    });
                                 }
                             });
                         });
@@ -629,6 +657,21 @@ impl eframe::App for PCBridgeApp {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Recent").size(12.5).color(TEXT_SECONDARY));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if !items.is_empty() {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Clear").size(11.5).color(TEXT_MUTED),
+                                    )
+                                    .fill(Color32::TRANSPARENT)
+                                    .stroke(Stroke::NONE),
+                                )
+                                .clicked()
+                            {
+                                self.rt.block_on(self.state.clear_items());
+                                self.set_toast("Cleared");
+                            }
+                        }
                         ui.label(
                             RichText::new(visible.len().to_string())
                                 .size(11.5)
