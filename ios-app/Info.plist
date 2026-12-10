@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDisplayName</key>
+    <string>PCBridge</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>PCBridge discovers and connects to your PC over your local Wi-Fi network.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_pcbridge._tcp</string>
+    </array>
+    <key>NSCameraUsageDescription</key>
+    <string>PCBridge uses the camera to scan the pairing QR code shown on your PC.</string>
+    <key>NSPhotoLibraryAddUsageDescription</key>
+    <string>PCBridge saves images received from your PC to your photo library.</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+        <key>NSAllowsArbitraryLoads</key>
+        <true/>
+    </dict>
+</dict>
+</plist>

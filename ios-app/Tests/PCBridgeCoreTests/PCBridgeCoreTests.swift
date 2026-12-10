@@ -1,0 +1,72 @@
+import XCTest
+@testable import PCBridgeCore
+
+final class PCBridgeCoreTests: XCTestCase {
+    func testPairingPayloadParsesValidQR() throws {
+        let qr = #"{"host":"192.168.1.42","port":7878,"token":"abc123def","name":"Raiden-PC"}"#
+        let payload = try PairingPayload.parse(qrString: qr)
+        XCTAssertEqual(payload.host, "192.168.1.42")
+        XCTAssertEqual(payload.port, 7878)
+        XCTAssertEqual(payload.token, "abc123def")
+        XCTAssertEqual(payload.name, "Raiden-PC")
+    }
+
+    func testPairingPayloadRejectsMalformedAndMissingFields() {
+        XCTAssertThrowsError(try PairingPayload.parse(qrString: "not-json"))
+        XCTAssertThrowsError(try PairingPayload.parse(qrString: #"{"host":"192.168.1.1","port":7878,"token":"","name":"PC"}"#))
+        XCTAssertThrowsError(try PairingPayload.parse(qrString: #"{"host":"192.168.1.1","port":99999,"token":"tok","name":"PC"}"#))
+    }
+
+    func testServerEndpointPrefersManualTailscaleHostOverBonjour() {
+        let ep1 = ServerEndpoint.resolve(
+            discoveredHost: "192.168.1.10",
+            discoveredPort: 7878,
+            manualHost: "100.64.0.5"
+        )
+        XCTAssertEqual(ep1?.httpBaseURL.absoluteString, "http://100.64.0.5:7878")
+
+        let ep2 = ServerEndpoint.resolve(
+            discoveredHost: "192.168.1.10",
+            discoveredPort: 7878,
+            manualHost: "http://100.64.0.5:9000"
+        )
+        XCTAssertEqual(ep2?.webSocketURL.absoluteString, "ws://100.64.0.5:9000/ws")
+
+        let ep3 = ServerEndpoint.resolve(
+            discoveredHost: "192.168.1.10",
+            discoveredPort: 7878,
+            manualHost: "   "
+        )
+        XCTAssertEqual(ep3?.httpBaseURL.absoluteString, "http://192.168.1.10:7878")
+    }
+
+    func testFeedItemDecodesRustSchema() throws {
+        let json = """
+        {"id":"1","kind":"file","source":"pc","content":"report.pdf","file_name":"report.pdf","mime_type":"application/pdf","size_bytes":2048,"created_at_ms":1700000000000}
+        """
+        let item = try JSONDecoder().decode(FeedItem.self, from: Data(json.utf8))
+        XCTAssertEqual(item.kind, .file)
+        XCTAssertEqual(item.source, .pc)
+        XCTAssertEqual(item.fileName, "report.pdf")
+        XCTAssertEqual(item.sizeBytes, 2048)
+    }
+
+    func testWsIncomingMessageDecodesSnapshotAndLiveItem() throws {
+        let snapJSON = #"{"type":"snapshot","items":[{"id":"1","kind":"link","source":"pc","content":"https://example.com","file_name":null,"mime_type":null,"size_bytes":null,"created_at_ms":100}]}"#
+        let snap = try WsIncomingMessage.decode(text: snapJSON)
+        if case .snapshot(let items) = snap {
+            XCTAssertEqual(items.count, 1)
+            XCTAssertEqual(items[0].kind, .link)
+        } else {
+            XCTFail("Expected snapshot")
+        }
+
+        let liveJSON = #"{"id":"2","kind":"text","source":"iphone","content":"hi","file_name":null,"mime_type":null,"size_bytes":null,"created_at_ms":200}"#
+        let live = try WsIncomingMessage.decode(text: liveJSON)
+        if case .item(let item) = live {
+            XCTAssertEqual(item.content, "hi")
+        } else {
+            XCTFail("Expected live item")
+        }
+    }
+}
