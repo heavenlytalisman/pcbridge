@@ -893,7 +893,19 @@ impl eframe::App for PCBridgeApp {
                                         });
 
                                     for (idx, item) in group_items.iter().enumerate() {
+                                        let row_id = ui.make_persistent_id(("feed_row", &item.id));
+                                        let prev_rect = ui.ctx().data(|d| d.get_temp::<egui::Rect>(row_id));
+                                        let is_hovered = prev_rect
+                                            .map(|r| ui.rect_contains_pointer(r))
+                                            .unwrap_or(false);
+
+                                        let mut delete_clicked = false;
                                         let row_resp = Frame::new()
+                                            .fill(if is_hovered {
+                                                Color32::from_rgba_premultiplied(8, 8, 9, 8)
+                                            } else {
+                                                Color32::TRANSPARENT
+                                            })
                                             .inner_margin(Margin::symmetric(12, 10))
                                             .show(ui, |ui| {
                                                 ui.horizontal(|ui| {
@@ -928,7 +940,8 @@ impl eframe::App for PCBridgeApp {
                                                     ui.add_space(4.0);
 
                                                     // Title + Meta
-                                                    let text_w = (ui.available_width() - 96.0).max(70.0);
+                                                    let reserved_right = if is_hovered { 86.0 } else { 64.0 };
+                                                    let text_w = (ui.available_width() - reserved_right).max(76.0);
                                                     ui.allocate_ui(Vec2::new(text_w, 34.0), |ui| {
                                                         ui.vertical(|ui| {
                                                             ui.spacing_mut().item_spacing.y = 2.0;
@@ -936,9 +949,10 @@ impl eframe::App for PCBridgeApp {
                                                                 .file_name
                                                                 .as_deref()
                                                                 .unwrap_or(&item.content);
+                                                            let max_chars = if is_hovered { 28 } else { 32 };
                                                             let mut short: String =
-                                                                full.chars().take(28).collect();
-                                                            if full.chars().count() > 28 {
+                                                                full.chars().take(max_chars).collect();
+                                                            if full.chars().count() > max_chars {
                                                                 short.push('…');
                                                             }
                                                             ui.label(
@@ -970,27 +984,26 @@ impl eframe::App for PCBridgeApp {
                                                         });
                                                     });
 
-                                                    // Delete + Action buttons (right-to-left)
+                                                    // Hover-only compact delete + Action button
                                                     ui.with_layout(
                                                         Layout::right_to_left(Align::Center),
                                                         |ui| {
-                                                            let del_btn = egui::Button::new(
-                                                                RichText::new("×")
-                                                                    .size(14.0)
-                                                                    .color(TEXT_MUTED),
-                                                            )
-                                                            .fill(Color32::TRANSPARENT)
-                                                            .stroke(Stroke::NONE)
-                                                            .min_size(Vec2::new(24.0, 26.0));
-                                                            if ui
-                                                                .add(del_btn)
-                                                                .on_hover_text("Delete")
-                                                                .clicked()
-                                                            {
-                                                                self.rt.block_on(
-                                                                    self.state.delete_item(&item.id),
-                                                                );
-                                                                self.set_toast("Deleted");
+                                                            if is_hovered {
+                                                                let del_btn = egui::Button::new(
+                                                                    RichText::new("×")
+                                                                        .size(13.0)
+                                                                        .color(TEXT_MUTED),
+                                                                )
+                                                                .fill(Color32::TRANSPARENT)
+                                                                .stroke(Stroke::NONE)
+                                                                .min_size(Vec2::new(20.0, 24.0));
+                                                                if ui
+                                                                    .add(del_btn)
+                                                                    .on_hover_text("Delete")
+                                                                    .clicked()
+                                                                {
+                                                                    delete_clicked = true;
+                                                                }
                                                             }
 
                                                             match item.kind {
@@ -1029,6 +1042,21 @@ impl eframe::App for PCBridgeApp {
                                                 });
                                             })
                                             .response;
+
+                                        ui.ctx().data_mut(|d| d.insert_temp(row_id, row_resp.rect));
+
+                                        let interact = ui.interact(row_resp.rect, row_id, Sense::click());
+                                        interact.context_menu(|ui| {
+                                            if ui.button("Delete").clicked() {
+                                                delete_clicked = true;
+                                                ui.close_menu();
+                                            }
+                                        });
+
+                                        if delete_clicked {
+                                            self.rt.block_on(self.state.delete_item(&item.id));
+                                            self.set_toast("Deleted");
+                                        }
 
                                         if idx + 1 < group_items.len() {
                                             let r = row_resp.rect;
