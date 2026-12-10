@@ -493,7 +493,11 @@ public struct ContentView: View {
             }
 
             if !showRecent {
-                AsciiStageView(isConnected: vm.isConnected)
+                AsciiStageView(
+                    isConnected: vm.isConnected,
+                    pcName: vm.pcName,
+                    queuedCount: vm.queuedItems.count
+                )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Palette.card)
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))

@@ -1,86 +1,275 @@
-#if canImport(UIKit) && canImport(WebKit)
+#if canImport(UIKit)
 import Foundation
 import SwiftUI
-import UIKit
-import WebKit
 
-/// Renders real MIT-licensed procedural ASCII animations from ascii-magic.com/ascii
-/// 100% offline via a local WKURLSchemeHandler (`ascii://local/...`).
-public struct AsciiStageView: UIViewRepresentable {
+/// Calm, native SwiftUI ASCII stage that reflects live PCBridge connection status,
+/// local time of day (night stars, dawn/dusk horizon, daytime clouds), and queued drafts.
+public struct AsciiStageView: View {
     public let isConnected: Bool
+    public let pcName: String
+    public let queuedCount: Int
 
-    public init(isConnected: Bool) {
+    private static let sceneCount = 3
+    @State private var sceneIndex: Int = Int.random(in: 0..<3)
+
+    public init(isConnected: Bool, pcName: String, queuedCount: Int) {
         self.isConnected = isConnected
+        self.pcName = pcName
+        self.queuedCount = queuedCount
     }
 
-    public func makeCoordinator() -> Coordinator {
-        Coordinator()
-    }
+    public var body: some View {
+        TimelineView(.periodic(from: .now, by: 1.0 / 10.0)) { context in
+            let now = context.date
+            let frame = LiveAsciiRenderer.render(
+                scene: sceneIndex,
+                date: now,
+                isConnected: isConnected,
+                pcName: pcName,
+                queuedCount: queuedCount,
+                cols: 38,
+                rows: 15
+            )
 
-    public func makeUIView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.setURLSchemeHandler(AsciiBundleSchemeHandler(), forURLScheme: "ascii")
-        config.allowsInlineMediaPlayback = true
+            VStack(spacing: 0) {
+                Spacer(minLength: 4)
+                Text(frame)
+                    .font(.system(size: 11, weight: .regular, design: .monospaced))
+                    .foregroundStyle(isConnected ? Color.primary.opacity(0.68) : Color.primary.opacity(0.38))
+                    .lineSpacing(2.5)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12)
+                Spacer(minLength: 4)
 
-        let webView = WKWebView(frame: .zero, configuration: config)
-        webView.isOpaque = false
-        webView.backgroundColor = .clear
-        webView.scrollView.backgroundColor = .clear
-        webView.scrollView.isScrollEnabled = false
-        webView.scrollView.bounces = false
-        webView.isUserInteractionEnabled = false
-
-        if let url = URL(string: "ascii://local/index.html") {
-            webView.load(URLRequest(url: url))
+                HStack {
+                    Text(Self.dayPhaseLabel(for: now))
+                        .font(.system(size: 11, weight: .regular, design: .monospaced))
+                        .foregroundStyle(Color.primary.opacity(0.34))
+                    Spacer()
+                    Text(Self.clockLabel(for: now))
+                        .font(.system(size: 11, weight: .regular, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.primary.opacity(0.38))
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        return webView
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(20))
+                guard !Task.isCancelled else { break }
+                let choices = (0..<Self.sceneCount).filter { $0 != sceneIndex }
+                if let next = choices.randomElement() {
+                    sceneIndex = next
+                }
+            }
+        }
+        .accessibilityHidden(true)
     }
 
-    public func updateUIView(_ webView: WKWebView, context: Context) {
-        webView.alpha = isConnected ? 1.0 : 0.65
+    private static func dayPhaseLabel(for date: Date) -> String {
+        let hour = Calendar.current.component(.hour, from: date)
+        switch hour {
+        case 5..<9: return "dawn"
+        case 9..<17: return "day"
+        case 17..<20: return "dusk"
+        default: return "night"
+        }
     }
 
-    public final class Coordinator {}
+    private static func clockLabel(for date: Date) -> String {
+        clockFormatter.string(from: date)
+    }
+
+    private static let clockFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "EEE · HH:mm"
+        return f
+    }()
 }
 
-private final class AsciiBundleSchemeHandler: NSObject, WKURLSchemeHandler {
-    func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
-        guard let url = urlSchemeTask.request.url else {
-            urlSchemeTask.didFailWithError(URLError(.badURL))
-            return
-        }
-        let relPath = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let baseDir = Bundle.main.resourceURL?.appendingPathComponent("ascii", isDirectory: true)
-        guard let fileURL = baseDir?.appendingPathComponent(relPath),
-              let data = try? Data(contentsOf: fileURL) else {
-            urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
-            return
-        }
+enum LiveAsciiRenderer {
+    private static let waveRamp: [Character] = Array(" .:-=+*#%@")
 
-        let mime: String
-        switch fileURL.pathExtension.lowercased() {
-        case "html": mime = "text/html; charset=utf-8"
-        case "js": mime = "text/javascript; charset=utf-8"
-        case "css": mime = "text/css; charset=utf-8"
-        case "json": mime = "application/json; charset=utf-8"
-        default: mime = "application/octet-stream"
+    static func render(
+        scene: Int,
+        date: Date,
+        isConnected: Bool,
+        pcName: String,
+        queuedCount: Int,
+        cols: Int,
+        rows: Int
+    ) -> String {
+        let t = date.timeIntervalSinceReferenceDate
+        switch scene {
+        case 0:
+            return renderTimeSky(date: date, time: t, isConnected: isConnected, cols: cols, rows: rows)
+        case 1:
+            return renderLiveLink(time: t, isConnected: isConnected, pcName: pcName, queuedCount: queuedCount, cols: cols, rows: rows)
+        default:
+            return renderSignalWave(time: t * (isConnected ? 1.0 : 0.4), cols: cols, rows: rows)
         }
-
-        let response = HTTPURLResponse(
-            url: url,
-            statusCode: 200,
-            httpVersion: "HTTP/1.1",
-            headerFields: [
-                "Content-Type": mime,
-                "Content-Length": "\(data.count)",
-                "Access-Control-Allow-Origin": "*"
-            ]
-        )!
-        urlSchemeTask.didReceive(response)
-        urlSchemeTask.didReceive(data)
-        urlSchemeTask.didFinish()
     }
 
-    func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {}
+    // Scene 0: Time-of-day living sky (night stars + moon, dawn/dusk horizon, daytime drifting clouds)
+    private static func renderTimeSky(
+        date: Date,
+        time: Double,
+        isConnected: Bool,
+        cols: Int,
+        rows: Int
+    ) -> String {
+        let hour = Calendar.current.component(.hour, from: date)
+        var grid = Array(repeating: Character(" "), count: cols * rows)
+        let horizon = rows - 4
+
+        if hour >= 20 || hour < 6 {
+            // Night: twinkling stars + crescent moon + calm water reflection
+            for i in 0..<28 {
+                let x = (i * 17 + 3) % cols
+                let y = (i * 7 + 1) % (horizon - 1)
+                let twinkle = sin(time * (1.2 + Double(i % 4) * 0.4) + Double(i))
+                grid[y * cols + x] = twinkle > 0.55 ? "*" : (twinkle > -0.2 ? "·" : ".")
+            }
+            put(&grid, cols: cols, rows: rows, x: cols - 8, y: 2, text: " _.._")
+            put(&grid, cols: cols, rows: rows, x: cols - 8, y: 3, text: "/ .-'")
+            put(&grid, cols: cols, rows: rows, x: cols - 8, y: 4, text: "\\ '-.")
+            put(&grid, cols: cols, rows: rows, x: cols - 8, y: 5, text: " '--'")
+        } else if hour < 9 || hour >= 17 {
+            // Dawn / Dusk: low sun + soft horizon glow
+            let cx = cols / 2 - 4
+            let cy = horizon - 3
+            let rays = Int(time * 2.0) % 2 == 0 ? "\\  |  /" : " \\ | / "
+            put(&grid, cols: cols, rows: rows, x: cx, y: cy - 1, text: rays)
+            put(&grid, cols: cols, rows: rows, x: cx, y: cy, text: " .-=-. ")
+            put(&grid, cols: cols, rows: rows, x: cx, y: cy + 1, text: "/:::::\\")
+            put(&grid, cols: cols, rows: rows, x: cx, y: cy + 2, text: "-------")
+        } else {
+            // Day: gently drifting clouds
+            let drift1 = Int(time * 1.6) % (cols + 12) - 6
+            let drift2 = Int(time * 1.0 + 18) % (cols + 14) - 7
+            put(&grid, cols: cols, rows: rows, x: drift1, y: 2, text: " .---.")
+            put(&grid, cols: cols, rows: rows, x: drift1 - 1, y: 3, text: "(  ~  )")
+            put(&grid, cols: cols, rows: rows, x: drift2, y: 5, text: " .--.")
+            put(&grid, cols: cols, rows: rows, x: drift2 - 1, y: 6, text: "(____)")
+        }
+
+        // Horizon + gentle animated water ripples below
+        for x in 0..<cols {
+            let hill = Int((sin(Double(x) * 0.22) + cos(Double(x) * 0.11)) * 0.9)
+            let hy = max(1, min(rows - 4, horizon + hill))
+            grid[hy * cols + x] = "_"
+        }
+        for y in (horizon + 1)..<rows {
+            for x in 0..<cols {
+                let w = sin(Double(x) * 0.45 - time * (isConnected ? 1.8 : 0.7) + Double(y) * 1.4)
+                grid[y * cols + x] = w > 0.65 ? "~" : (w > 0.15 ? "-" : (w > -0.35 ? "." : " "))
+            }
+        }
+        return joinGrid(grid, cols: cols, rows: rows)
+    }
+
+    // Scene 1: Live PCBridge link visualizer (packet stream when online, radar pulse when offline)
+    private static func renderLiveLink(
+        time: Double,
+        isConnected: Bool,
+        pcName: String,
+        queuedCount: Int,
+        cols: Int,
+        rows: Int
+    ) -> String {
+        var grid = Array(repeating: Character(" "), count: cols * rows)
+        let midY = rows / 2
+        let shortPC = String(pcName.prefix(8))
+
+        // Left node (iPhone) & right node (PC)
+        put(&grid, cols: cols, rows: rows, x: 2, y: midY - 2, text: "+-----+")
+        put(&grid, cols: cols, rows: rows, x: 2, y: midY - 1, text: "| iOS |")
+        put(&grid, cols: cols, rows: rows, x: 2, y: midY,     text: "|  o  |")
+        put(&grid, cols: cols, rows: rows, x: 2, y: midY + 1, text: "+-----+")
+
+        let rx = cols - 11
+        put(&grid, cols: cols, rows: rows, x: rx, y: midY - 2, text: "+-------+")
+        put(&grid, cols: cols, rows: rows, x: rx, y: midY - 1, text: "|  PC   |")
+        put(&grid, cols: cols, rows: rows, x: rx, y: midY,     text: "| ===== |")
+        put(&grid, cols: cols, rows: rows, x: rx, y: midY + 1, text: "+-------+")
+
+        // Signal bridge between x=10 .. rx-2
+        let startX = 10
+        let endX = rx - 2
+        let span = max(1, endX - startX)
+        if isConnected {
+            let p1 = Int(time * 9.0) % span
+            let p2 = (span - 1) - (Int(time * 7.0) % span)
+            for i in 0..<span {
+                let x = startX + i
+                grid[(midY - 1) * cols + x] = (i == p1 || i == (p1 + 1) % span) ? ">" : "-"
+                grid[midY * cols + x] = (i == p2 || i == (p2 + 1) % span) ? "<" : "-"
+            }
+            let status = "linked · \(shortPC)"
+            put(&grid, cols: cols, rows: rows, x: max(0, (cols - status.count) / 2), y: midY + 4, text: status)
+        } else {
+            let dotPos = Int(time * 3.0) % span
+            for i in 0..<span {
+                let x = startX + i
+                grid[midY * cols + x] = (i == dotPos) ? "o" : (i % 2 == 0 ? "·" : " ")
+            }
+            let status = queuedCount > 0 ? "offline · \(queuedCount) queued" : "standby · \(shortPC)"
+            put(&grid, cols: cols, rows: rows, x: max(0, (cols - status.count) / 2), y: midY + 4, text: status)
+        }
+
+        // Subtle ambient signal arcs above
+        for x in 4..<(cols - 4) {
+            let v = sin(Double(x) * 0.35 - time * (isConnected ? 2.2 : 0.7))
+            grid[2 * cols + x] = v > 0.5 ? "~" : (v > -0.2 ? "·" : " ")
+        }
+        return joinGrid(grid, cols: cols, rows: rows)
+    }
+
+    // Scene 2: Calm original Signal Wave
+    private static func renderSignalWave(time: Double, cols: Int, rows: Int) -> String {
+        let maxIdx = Double(waveRamp.count - 1)
+        var lines: [String] = []
+        lines.reserveCapacity(rows)
+        for y in 0..<rows {
+            var line = ""
+            line.reserveCapacity(cols)
+            let ny = (Double(y) / Double(rows - 1)) * 2.0 - 1.0
+            for x in 0..<cols {
+                let nx = (Double(x) / Double(cols - 1)) * 2.0 - 1.0
+                let w1 = sin(nx * 3.4 - time * 1.8 + ny * 1.2)
+                let w2 = cos(ny * 2.8 + time * 1.2 - nx * 1.6)
+                let dist = sqrt(nx * nx * 0.55 + ny * ny)
+                let v = (w1 * 0.55 + w2 * 0.45) * max(0.15, 1.0 - dist * 0.55)
+                let norm = min(1.0, max(0.0, (v + 1.0) * 0.5))
+                line.append(waveRamp[Int(norm * maxIdx)])
+            }
+            lines.append(line)
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func put(_ grid: inout [Character], cols: Int, rows: Int, x: Int, y: Int, text: String) {
+        guard y >= 0 && y < rows else { return }
+        for (i, ch) in text.enumerated() {
+            let px = x + i
+            if px >= 0 && px < cols {
+                grid[y * cols + px] = ch
+            }
+        }
+    }
+
+    private static func joinGrid(_ grid: [Character], cols: Int, rows: Int) -> String {
+        var lines: [String] = []
+        lines.reserveCapacity(rows)
+        for r in 0..<rows {
+            let start = r * cols
+            lines.append(String(grid[start..<(start + cols)]))
+        }
+        return lines.joined(separator: "\n")
+    }
 }
 #endif
