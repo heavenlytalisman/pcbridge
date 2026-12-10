@@ -12,7 +12,8 @@ use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuIt
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, PostQuitMessage, TranslateMessage, MSG, SW_SHOWNORMAL,
+    DispatchMessageW, FindWindowW, GetMessageW, PostQuitMessage, SetForegroundWindow, ShowWindow,
+    TranslateMessage, MSG, SW_RESTORE, SW_SHOWNORMAL,
 };
 use winreg::enums::HKEY_CURRENT_USER;
 use winreg::RegKey;
@@ -289,7 +290,23 @@ extern "system" {
     fn CoInitializeEx(pv_reserved: *const std::ffi::c_void, dw_co_init: u32) -> i32;
 }
 
-fn open_miniplayer_window(port: u16) {
+pub fn focus_existing_miniplayer_window() -> bool {
+    let title: Vec<u16> = OsStr::new("PCBridge").encode_wide().chain(Some(0)).collect();
+    unsafe {
+        let hwnd = FindWindowW(ptr::null(), title.as_ptr());
+        if !hwnd.is_null() {
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+            return true;
+        }
+    }
+    false
+}
+
+pub fn open_or_focus_miniplayer_window(port: u16) {
+    if focus_existing_miniplayer_window() {
+        return;
+    }
     let url = format!("http://127.0.0.1:{port}/");
     let app_arg = format!("--app={url}");
     let candidates = [
@@ -384,13 +401,13 @@ pub fn run_tray_loop(state: Arc<AppState>, rt: tokio::runtime::Handle) -> Result
                     ..
                 } = tray_ev
                 {
-                    open_miniplayer_window(state.port());
+                    open_or_focus_miniplayer_window(state.port());
                 }
             }
 
             while let Ok(event) = menu_rx.try_recv() {
                 if event.id == id_open_ui {
-                    open_miniplayer_window(state.port());
+                    open_or_focus_miniplayer_window(state.port());
                 } else if event.id == id_pair {
                     let host = detect_local_ipv4();
                     let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".to_string());

@@ -6,15 +6,31 @@ use pc_daemon::config::{default_config_path, load_or_create};
 use pc_daemon::mdns::register_service;
 use pc_daemon::server::{build_router, MAX_UPLOAD_BYTES};
 use pc_daemon::state::AppState;
-use pc_daemon::tray::run_tray_loop;
+use pc_daemon::tray::{open_or_focus_miniplayer_window, run_tray_loop};
+use std::ffi::OsStr;
 use std::net::SocketAddr;
+use std::os::windows::ffi::OsStrExt;
+use std::ptr;
+use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+use windows_sys::Win32::System::Threading::CreateMutexW;
 
 fn main() -> Result<()> {
     let config_path = default_config_path();
     let cfg = load_or_create(&config_path)?;
-    std::fs::create_dir_all(&cfg.received_dir)?;
-
     let port = cfg.port;
+
+    // Enforce single running instance; if already running, focus/open the miniplayer and exit.
+    let mutex_name: Vec<u16> = OsStr::new("Local\\PCBridgeSingleInstance")
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let _instance_mutex = unsafe { CreateMutexW(ptr::null(), 0, mutex_name.as_ptr()) };
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        open_or_focus_miniplayer_window(port);
+        return Ok(());
+    }
+
+    std::fs::create_dir_all(&cfg.received_dir)?;
     let state = AppState::new(cfg, config_path);
 
     let rt = tokio::runtime::Builder::new_multi_thread()
