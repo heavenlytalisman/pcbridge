@@ -9,7 +9,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::ptr;
 use std::sync::Arc;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon, TrayIconBuilder};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, PostQuitMessage, TranslateMessage, MSG, SW_SHOWNORMAL,
@@ -289,6 +289,29 @@ extern "system" {
     fn CoInitializeEx(pv_reserved: *const std::ffi::c_void, dw_co_init: u32) -> i32;
 }
 
+fn open_miniplayer_window(port: u16) {
+    let url = format!("http://127.0.0.1:{port}/");
+    let app_arg = format!("--app={url}");
+    let candidates = [
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    ];
+    for browser in candidates {
+        if std::path::Path::new(browser).exists() {
+            if std::process::Command::new(browser)
+                .args([&app_arg, "--window-size=380,580"])
+                .spawn()
+                .is_ok()
+            {
+                return;
+            }
+        }
+    }
+    open_with_shell(&url);
+}
+
 pub fn run_tray_loop(state: Arc<AppState>, rt: tokio::runtime::Handle) -> Result<()> {
     // Initialize STA COM for Windows Shell_NotifyIconW / tray-icon
     unsafe {
@@ -296,6 +319,7 @@ pub fn run_tray_loop(state: Arc<AppState>, rt: tokio::runtime::Handle) -> Result
     }
 
     let menu = Menu::new();
+    let item_open_ui = MenuItem::new("Open PCBridge", true, None);
     let item_pair = MenuItem::new("Pair iPhone (QR)", true, None);
     let initial_auto_open = rt.block_on(state.auto_open_links());
     let item_auto_open = CheckMenuItem::new("Auto-open Links", true, initial_auto_open, None);
@@ -303,6 +327,7 @@ pub fn run_tray_loop(state: Arc<AppState>, rt: tokio::runtime::Handle) -> Result
     let item_autostart = CheckMenuItem::new("Start with Windows", true, is_autostart_enabled(), None);
     let item_quit = MenuItem::new("Quit PCBridge", true, None);
 
+    menu.append(&item_open_ui)?;
     menu.append(&item_pair)?;
     menu.append(&item_auto_open)?;
     menu.append(&item_open_dir)?;
@@ -337,12 +362,14 @@ pub fn run_tray_loop(state: Arc<AppState>, rt: tokio::runtime::Handle) -> Result
         return Ok(());
     }
 
+    let id_open_ui = item_open_ui.id().clone();
     let id_pair = item_pair.id().clone();
     let id_auto_open = item_auto_open.id().clone();
     let id_open_dir = item_open_dir.id().clone();
     let id_autostart = item_autostart.id().clone();
     let id_quit = item_quit.id().clone();
     let menu_rx = MenuEvent::receiver();
+    let tray_rx = TrayIconEvent::receiver();
 
     unsafe {
         let mut msg: MSG = std::mem::zeroed();
@@ -350,8 +377,21 @@ pub fn run_tray_loop(state: Arc<AppState>, rt: tokio::runtime::Handle) -> Result
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
 
+            while let Ok(tray_ev) = tray_rx.try_recv() {
+                if let TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } = tray_ev
+                {
+                    open_miniplayer_window(state.port());
+                }
+            }
+
             while let Ok(event) = menu_rx.try_recv() {
-                if event.id == id_pair {
+                if event.id == id_open_ui {
+                    open_miniplayer_window(state.port());
+                } else if event.id == id_pair {
                     let host = detect_local_ipv4();
                     let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".to_string());
                     let html = render_pairing_qr_html(&host, state.port(), state.token(), &name);

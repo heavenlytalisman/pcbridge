@@ -29,7 +29,11 @@ fn main() -> Result<()> {
     rt.spawn(async move {
         // shortcut: plain HTTP+WS on LAN/Tailscale, upgrade to self-signed TLS + pinned cert if used on untrusted public Wi-Fi
         if let Ok(listener) = tokio::net::TcpListener::bind(server_addr).await {
-            let _ = axum::serve(listener, router).await;
+            let _ = axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
         }
     });
 

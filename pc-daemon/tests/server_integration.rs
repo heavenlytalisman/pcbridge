@@ -252,3 +252,55 @@ async fn post_items_keeps_default_body_limit() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
+
+#[tokio::test]
+async fn miniplayer_index_allows_loopback_and_blocks_remote_ip() {
+    use axum::extract::ConnectInfo;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    let (_dir, _state, _sink, app) = setup(1024 * 1024);
+
+    // Loopback allowed
+    let mut local_req = Request::builder().uri("/").body(Body::empty()).unwrap();
+    local_req
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            54321,
+        )));
+    let ok_resp = app.clone().oneshot(local_req).await.unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+
+    // Non-loopback LAN IP blocked with 403
+    let mut remote_req = Request::builder().uri("/").body(Body::empty()).unwrap();
+    remote_req
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::new(192, 168, 1, 55)),
+            54321,
+        )));
+    let forbidden_resp = app.oneshot(remote_req).await.unwrap();
+    assert_eq!(forbidden_resp.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn ws_accepts_query_token_for_browser_miniplayer() {
+    let (_dir, _state, _sink, app) = setup(1024 * 1024);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    // Wrong query token rejected
+    let bad = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=wrong")).await;
+    assert!(bad.is_err());
+
+    // Valid query token connects and receives snapshot
+    let (mut ws, _) =
+        tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=secret-token-123"))
+            .await
+            .unwrap();
+    let snap = ws.next().await.unwrap().unwrap().into_text().unwrap();
+    assert!(snap.contains("\"snapshot\""));
+}
