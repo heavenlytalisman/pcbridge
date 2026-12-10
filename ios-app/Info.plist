@@ -4,6 +4,12 @@
 <dict>
     <key>CFBundleDisplayName</key>
     <string>PCBridge</string>
+    <key>UILaunchScreen</key>
+    <dict/>
+    <key>UISupportedInterfaceOrientations</key>
+    <array>
+        <string>UIInterfaceOrientationPortrait</string>
+    </array>
     <key>NSLocalNetworkUsageDescription</key>
     <string>PCBridge discovers and connects to your PC over your local Wi-Fi network.</string>
     <key>NSBonjourServices</key>
