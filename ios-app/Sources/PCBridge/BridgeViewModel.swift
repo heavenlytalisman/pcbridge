@@ -1,0 +1,281 @@
+#if canImport(UIKit)
+import Combine
+import Foundation
+import PCBridgeCore
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+@MainActor
+public final class BridgeViewModel: ObservableObject {
+    @Published public private(set) var items: [FeedItem] = []
+    @Published public private(set) var isConnected: Bool = false
+    @Published public private(set) var statusText: String = "Searching for PC…"
+    @Published public private(set) var toastMessage: String?
+    @Published public var manualHost: String {
+        didSet {
+            KeychainStore.save(manualHost, account: "manualHost")
+            reconnect()
+        }
+    }
+    @Published public private(set) var pcName: String
+    @Published public private(set) var token: String
+    @Published public var previewFileURL: URL?
+
+    private var lastHost: String?
+    private var lastPort: Int
+    private let browser = BonjourBrowser()
+    private var cancellables = Set<AnyCancellable>()
+    private var wsLoopTask: Task<Void, Never>?
+
+    public init() {
+        self.token = KeychainStore.load(account: "token") ?? ""
+        self.pcName = KeychainStore.load(account: "pcName") ?? "My PC"
+        self.manualHost = KeychainStore.load(account: "manualHost") ?? ""
+        self.lastHost = KeychainStore.load(account: "lastHost")
+        self.lastPort = Int(KeychainStore.load(account: "lastPort") ?? "7878") ?? 7878
+
+        browser.$discoveredHost
+            .combineLatest(browser.$discoveredPort, browser.$discoveredName)
+            .sink { [weak self] host, port, name in
+                guard let self else { return }
+                if let name, !name.isEmpty { self.pcName = name }
+                if let host, !host.isEmpty {
+                    self.lastHost = host
+                    KeychainStore.save(host, account: "lastHost")
+                }
+                if let port {
+                    self.lastPort = port
+                    KeychainStore.save("\(port)", account: "lastPort")
+                }
+                self.reconnect()
+            }
+            .store(in: &cancellables)
+    }
+
+    public var currentEndpoint: ServerEndpoint? {
+        ServerEndpoint.resolve(
+            discoveredHost: browser.discoveredHost ?? lastHost,
+            discoveredPort: browser.discoveredPort ?? lastPort,
+            manualHost: manualHost,
+            fallbackPort: lastPort
+        )
+    }
+
+    public var isPaired: Bool { !token.isEmpty }
+
+    public func start() {
+        browser.start()
+        reconnect()
+    }
+
+    public func stop() {
+        wsLoopTask?.cancel()
+        wsLoopTask = nil
+        browser.stop()
+    }
+
+    public func reconnect() {
+        wsLoopTask?.cancel()
+        guard isPaired, let endpoint = currentEndpoint else {
+            isConnected = false
+            statusText = isPaired ? "Searching for PC…" : "Not paired — scan QR in Settings"
+            return
+        }
+
+        let currentToken = token
+        wsLoopTask = Task { [weak self] in
+            var delay: UInt64 = 1_000_000_000
+            while !Task.isCancelled {
+                guard let self else { return }
+                let client = BridgeClient(endpoint: endpoint, token: currentToken)
+                let ws = await client.makeWebSocketTask()
+                ws.resume()
+                self.isConnected = true
+                self.statusText = "\(self.pcName) (Connected)"
+                delay = 1_000_000_000
+
+                do {
+                    while !Task.isCancelled {
+                        let message = try await ws.receive()
+                        if case let .string(text) = message,
+                           let decoded = try? WsIncomingMessage.decode(text: text) {
+                            switch decoded {
+                            case .snapshot(let list):
+                                self.items = list
+                            case .item(let item):
+                                self.items.removeAll { $0.id == item.id }
+                                self.items.insert(item, at: 0)
+                                if self.items.count > 50 { self.items.removeLast() }
+                            }
+                        }
+                    }
+                } catch {
+                    ws.cancel(with: .goingAway, reason: nil)
+                    self.isConnected = false
+                    self.statusText = "\(self.pcName) (Reconnecting…)"
+                    try? await Task.sleep(nanoseconds: delay)
+                    delay = min(delay * 2, 10_000_000_000)
+                }
+            }
+        }
+    }
+
+    public func handleScannedQR(_ qrString: String) -> Bool {
+        do {
+            let payload = try PairingPayload.parse(qrString: qrString)
+            self.token = payload.token
+            self.pcName = payload.name
+            self.lastHost = payload.host
+            self.lastPort = payload.port
+            KeychainStore.save(payload.token, account: "token")
+            KeychainStore.save(payload.name, account: "pcName")
+            KeychainStore.save(payload.host, account: "lastHost")
+            KeychainStore.save("\(payload.port)", account: "lastPort")
+            showToast("Paired with \(payload.name)")
+            reconnect()
+            return true
+        } catch {
+            showToast("Invalid pairing QR code")
+            return false
+        }
+    }
+
+    public func pasteAndSend(openLink: Bool = false) async {
+        guard let client = makeClient() else { return }
+        let pb = UIPasteboard.general
+
+        if let img = pb.image, let jpeg = img.jpegData(compressionQuality: 0.9) {
+            await upload(client: client, data: jpeg, fileName: "clipboard-\(timestamp()).jpg", mimeType: "image/jpeg")
+            return
+        }
+        if let url = pb.url {
+            await sendText(client: client, text: url.absoluteString, kind: .link, open: openLink)
+            return
+        }
+        if let str = pb.string, !str.isEmpty {
+            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isURL = (trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://"))
+                && !trimmed.contains(where: \.isWhitespace)
+            await sendText(client: client, text: str, kind: isURL ? .link : .text, open: openLink && isURL)
+            return
+        }
+        showToast("Clipboard is empty")
+    }
+
+    public func sendPhotoData(_ rawData: Data) async {
+        guard let client = makeClient() else { return }
+        let jpeg = UIImage(data: rawData)?.jpegData(compressionQuality: 0.9) ?? rawData
+        await upload(client: client, data: jpeg, fileName: "photo-\(timestamp()).jpg", mimeType: "image/jpeg")
+    }
+
+    public func sendFile(url: URL) async {
+        guard let client = makeClient() else { return }
+        let granted = url.startAccessingSecurityScopedResource()
+        defer { if granted { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            let name = url.lastPathComponent.isEmpty ? "document.bin" : url.lastPathComponent
+            let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+            await upload(client: client, data: data, fileName: name, mimeType: mime)
+        } catch {
+            showToast("Failed to read file")
+        }
+    }
+
+    public func copyItem(_ item: FeedItem) async {
+        switch item.kind {
+        case .text, .link:
+            UIPasteboard.general.string = item.content
+            hapticSuccess()
+            showToast("Copied")
+        case .image:
+            guard let client = makeClient() else { return }
+            do {
+                let url = try await client.downloadFile(id: item.id, fileName: item.fileName ?? "image.png")
+                let data = try Data(contentsOf: url)
+                if let img = UIImage(data: data) {
+                    UIPasteboard.general.image = img
+                    hapticSuccess()
+                    showToast("Image copied")
+                }
+            } catch {
+                showToast("Download failed")
+            }
+        case .file:
+            await previewDocument(item)
+        }
+    }
+
+    public func saveImageToPhotos(_ item: FeedItem) async {
+        guard let client = makeClient() else { return }
+        do {
+            let url = try await client.downloadFile(id: item.id, fileName: item.fileName ?? "image.png")
+            let data = try Data(contentsOf: url)
+            if let img = UIImage(data: data) {
+                UIImageWriteToSavedPhotosAlbum(img, nil, nil, nil)
+                hapticSuccess()
+                showToast("Saved to Photos")
+            }
+        } catch {
+            showToast("Save failed")
+        }
+    }
+
+    public func previewDocument(_ item: FeedItem) async {
+        guard let client = makeClient() else { return }
+        do {
+            let url = try await client.downloadFile(id: item.id, fileName: item.fileName ?? "file.bin")
+            self.previewFileURL = url
+        } catch {
+            showToast("Download failed")
+        }
+    }
+
+    private func makeClient() -> BridgeClient? {
+        guard isPaired, let ep = currentEndpoint else {
+            showToast("Not connected to PC")
+            return nil
+        }
+        return BridgeClient(endpoint: ep, token: token)
+    }
+
+    private func sendText(client: BridgeClient, text: String, kind: ItemKind, open: Bool) async {
+        do {
+            _ = try await client.sendText(text, kind: kind, open: open)
+            hapticSuccess()
+            showToast(open ? "Sent & opened on PC" : "Sent to PC")
+        } catch {
+            showToast("Send failed")
+        }
+    }
+
+    private func upload(client: BridgeClient, data: Data, fileName: String, mimeType: String) async {
+        do {
+            _ = try await client.uploadFile(data: data, fileName: fileName, mimeType: mimeType)
+            hapticSuccess()
+            showToast("Sent \(fileName)")
+        } catch BridgeClientError.payloadTooLarge {
+            showToast("File exceeds 100 MB limit")
+        } catch {
+            showToast("Upload failed")
+        }
+    }
+
+    private func timestamp() -> String {
+        "\(Int(Date().timeIntervalSince1970))"
+    }
+
+    private func hapticSuccess() {
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
+
+    private func showToast(_ msg: String) {
+        toastMessage = msg
+        Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if self.toastMessage == msg { self.toastMessage = nil }
+        }
+    }
+}
+#endif
