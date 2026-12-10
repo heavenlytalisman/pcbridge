@@ -24,7 +24,10 @@ let package = Package(
         ),
         .target(
             name: "PCBridge",
-            dependencies: ["PCBridgeCore"]
+            dependencies: ["PCBridgeCore"],
+            resources: [
+                .copy("Resources/ascii")
+            ]
         ),
         .testTarget(
             name: "PCBridgeCoreTests",

@@ -42,6 +42,11 @@ targets:
     platform: iOS
     sources:
       - path: Sources/PCBridge
+        excludes:
+          - Resources/**
+      - path: Sources/PCBridge/Resources/ascii
+        type: folder
+        buildPhase: resources
     dependencies:
       - target: PCBridgeCore
       - target: PCBridgeShare
