@@ -3,24 +3,29 @@ use crate::mdns::detect_local_ipv4;
 use crate::state::{AppState, FeedItem, ItemKind, ItemSource};
 use crate::tray::{is_autostart_enabled, make_tray_icon, open_with_shell, set_autostart};
 use anyhow::Result;
-use eframe::egui::{self, Color32, ColorImage, CornerRadius, Margin, RichText, Stroke, TextureHandle, Vec2};
+use eframe::egui::{
+    self, Align, Align2, Color32, ColorImage, CornerRadius, FontData, FontDefinitions, FontFamily,
+    Frame, Layout, Margin, RichText, Sense, Stroke, TextureHandle, Vec2,
+};
 use qrcode::{Color as QrColor, QrCode};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 // Graphite neutral ramp (unslop direction)
 const BG: Color32 = Color32::from_rgb(0x14, 0x14, 0x15);
-const CARD: Color32 = Color32::from_rgb(0x19, 0x19, 0x1B);
-const RAISED: Color32 = Color32::from_rgb(0x23, 0x23, 0x25);
+const CARD: Color32 = Color32::from_rgb(0x1A, 0x1A, 0x1C);
+const RAISED: Color32 = Color32::from_rgb(0x23, 0x23, 0x26);
+const HOVER: Color32 = Color32::from_rgb(0x2C, 0x2C, 0x30);
 const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xED, 0xED, 0xED);
 const TEXT_SECONDARY: Color32 = Color32::from_rgb(0xA1, 0xA1, 0xA6);
-const TEXT_MUTED: Color32 = Color32::from_rgb(0x85, 0x85, 0x8B);
-const HAIRLINE: Color32 = Color32::from_rgba_premultiplied(237, 237, 237, 20);
+const TEXT_MUTED: Color32 = Color32::from_rgb(0x7E, 0x7E, 0x85);
+const HAIRLINE: Color32 = Color32::from_rgba_unmultiplied(237, 237, 237, 20);
+const HAIRLINE_STRONG: Color32 = Color32::from_rgba_unmultiplied(237, 237, 237, 42);
 const GREEN: Color32 = Color32::from_rgb(0x4C, 0xC3, 0x8A);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,7 +86,7 @@ pub fn build_qr_rgba(host: &str, port: u16, token: &str, name: &str) -> Option<(
     let code = QrCode::new(json.as_bytes()).ok()?;
     let w = code.width();
     let quiet = 2usize;
-    let scale = 4usize;
+    let scale = 5usize;
     let total = (w + quiet * 2) * scale;
     let mut rgba = vec![255u8; total * total * 4];
     for y in 0..w {
@@ -99,6 +104,92 @@ pub fn build_qr_rgba(host: &str, port: u16, token: &str, name: &str) -> Option<(
         }
     }
     Some((total, rgba))
+}
+
+fn load_windows_fonts(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+
+    let sans_candidates = [
+        r"C:\Windows\Fonts\SegUIVar.ttf",
+        r"C:\Windows\Fonts\segoeui.ttf",
+        r"C:\Windows\Fonts\arial.ttf",
+    ];
+    for path in sans_candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts
+                .font_data
+                .insert("win_sans".to_owned(), Arc::new(FontData::from_owned(bytes)));
+            fonts
+                .families
+                .entry(FontFamily::Proportional)
+                .or_default()
+                .insert(0, "win_sans".to_owned());
+            break;
+        }
+    }
+
+    let mono_candidates = [
+        r"C:\Windows\Fonts\CascadiaMono.ttf",
+        r"C:\Windows\Fonts\consola.ttf",
+    ];
+    for path in mono_candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts
+                .font_data
+                .insert("win_mono".to_owned(), Arc::new(FontData::from_owned(bytes)));
+            fonts
+                .families
+                .entry(FontFamily::Monospace)
+                .or_default()
+                .insert(0, "win_mono".to_owned());
+            break;
+        }
+    }
+
+    ctx.set_fonts(fonts);
+}
+
+fn configure_style(ctx: &egui::Context) {
+    let mut style = (*ctx.style()).clone();
+    style.spacing.item_spacing = Vec2::new(8.0, 8.0);
+    style.spacing.button_padding = Vec2::new(10.0, 5.0);
+    style.spacing.scroll = egui::style::ScrollStyle::thin();
+
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = BG;
+    visuals.window_fill = BG;
+    visuals.extreme_bg_color = RAISED;
+    visuals.faint_bg_color = CARD;
+    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(237, 237, 237, 36);
+    visuals.selection.stroke = Stroke::new(1.0_f32, HAIRLINE_STRONG);
+
+    visuals.widgets.noninteractive.bg_fill = CARD;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, HAIRLINE);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(8);
+
+    visuals.widgets.inactive.bg_fill = RAISED;
+    visuals.widgets.inactive.weak_bg_fill = RAISED;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, HAIRLINE);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
+
+    visuals.widgets.hovered.bg_fill = HOVER;
+    visuals.widgets.hovered.weak_bg_fill = HOVER;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, HAIRLINE_STRONG);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
+    visuals.widgets.hovered.expansion = 0.0;
+
+    visuals.widgets.active.bg_fill = Color32::from_rgb(0x32, 0x32, 0x37);
+    visuals.widgets.active.weak_bg_fill = Color32::from_rgb(0x32, 0x32, 0x37);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, HAIRLINE_STRONG);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.widgets.active.corner_radius = CornerRadius::same(8);
+    visuals.widgets.active.expansion = 0.0;
+
+    style.visuals = visuals;
+    ctx.set_style(style);
 }
 
 struct TrayHandles {
@@ -172,23 +263,9 @@ impl PCBridgeApp {
         state: Arc<AppState>,
         rt: tokio::runtime::Handle,
     ) -> Self {
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = BG;
-        visuals.window_fill = BG;
-        visuals.extreme_bg_color = RAISED;
-        visuals.widgets.noninteractive.bg_fill = CARD;
-        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, HAIRLINE);
-        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
-        visuals.widgets.inactive.bg_fill = RAISED;
-        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, HAIRLINE);
-        visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(0x2C, 0x2C, 0x30);
-        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, HAIRLINE);
-        visuals.widgets.active.bg_fill = Color32::from_rgb(0x32, 0x32, 0x36);
-        visuals.selection.bg_fill = Color32::from_rgb(0x2C, 0x2C, 0x30);
-        cc.egui_ctx.set_visuals(visuals);
+        load_windows_fonts(&cc.egui_ctx);
+        configure_style(&cc.egui_ctx);
 
-        // Wake UI whenever a new feed item arrives over WS/clipboard
         let ctx_ws = cc.egui_ctx.clone();
         let mut rx = state.subscribe();
         rt.spawn(async move {
@@ -203,7 +280,8 @@ impl PCBridgeApp {
 
         let qr_texture = build_qr_rgba(&lan_ip, state.port(), state.token(), &pc_name).map(|(sz, rgba)| {
             let img = ColorImage::from_rgba_unmultiplied([sz, sz], &rgba);
-            cc.egui_ctx.load_texture("pcbridge_qr", img, egui::TextureOptions::NEAREST)
+            cc.egui_ctx
+                .load_texture("pcbridge_qr", img, egui::TextureOptions::NEAREST)
         });
 
         Self {
@@ -222,7 +300,7 @@ impl PCBridgeApp {
     }
 
     fn set_toast(&mut self, msg: impl Into<String>) {
-        self.toast = Some((msg.into(), Instant::now() + Duration::from_secs(2)));
+        self.toast = Some((msg.into(), Instant::now() + Duration::from_millis(1800)));
     }
 
     fn push_draft(&mut self) {
@@ -275,11 +353,7 @@ impl PCBridgeApp {
             count += 1;
         }
         if count > 0 {
-            self.set_toast(if count == 1 {
-                "Sent 1 file"
-            } else {
-                "Sent files"
-            });
+            self.set_toast(if count == 1 { "Sent 1 file" } else { "Sent files" });
         }
     }
 
@@ -337,20 +411,45 @@ fn format_bytes(b: u64) -> String {
     }
 }
 
+fn format_age(created_at_ms: i64) -> String {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let secs = (now_ms - created_at_ms).max(0) / 1000;
+    if secs < 60 {
+        "now".to_string()
+    } else if secs < 3600 {
+        format!("{}m", secs / 60)
+    } else if secs < 86400 {
+        format!("{}h", secs / 3600)
+    } else {
+        format!("{}d", secs / 86400)
+    }
+}
+
+fn quiet_button(ui: &mut egui::Ui, label: &str, height: f32) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(label).size(12.0).color(TEXT_PRIMARY))
+            .fill(RAISED)
+            .stroke(Stroke::new(1.0_f32, HAIRLINE))
+            .corner_radius(CornerRadius::same(7))
+            .min_size(Vec2::new(0.0, height)),
+    )
+}
+
 impl eframe::App for PCBridgeApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Keep tray responsive even when window is hidden/minimized
         ctx.request_repaint_after(Duration::from_millis(250));
         self.poll_tray(ctx);
 
-        // Hide to tray on X button instead of exiting (unless Quit was clicked)
         if ctx.input(|i| i.viewport().close_requested()) && !self.should_quit.load(Ordering::SeqCst) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             return;
         }
 
-        // Handle drag-and-drop files onto the native window
+        let hovering_files = ctx.input(|i| !i.raw.hovered_files.is_empty());
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -365,34 +464,39 @@ impl eframe::App for PCBridgeApp {
         let items = self.rt.block_on(self.state.recent_items());
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG).inner_margin(Margin::same(16)))
+            .frame(Frame::new().fill(BG).inner_margin(Margin::same(16)))
             .show(ctx, |ui| {
-                // Header
+                // 1. Header
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("PCBridge").size(16.0).strong().color(TEXT_PRIMARY));
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        ui.label(RichText::new("PCBridge").size(17.0).strong().color(TEXT_PRIMARY));
                         ui.horizontal(|ui| {
-                            let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
-                            ui.painter().circle_filled(rect.center(), 4.0, GREEN);
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                            ui.painter().circle_filled(rect.center(), 3.5, GREEN);
                             ui.label(
                                 RichText::new(format!("{} · {}", self.pc_name, self.state.port()))
-                                    .size(12.0)
+                                    .size(11.5)
                                     .monospace()
                                     .color(TEXT_MUTED),
                             );
                         });
                     });
 
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let pair_btn = egui::Button::new(
-                            RichText::new(if self.show_qr { "Hide QR" } else { "Pair" })
+                            RichText::new(if self.show_qr { "Done" } else { "Pair" })
                                 .size(12.0)
-                                .color(TEXT_PRIMARY),
+                                .color(if self.show_qr { TEXT_PRIMARY } else { TEXT_SECONDARY }),
                         )
                         .fill(if self.show_qr { RAISED } else { CARD })
-                        .stroke(Stroke::new(1.0, HAIRLINE))
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if self.show_qr { HAIRLINE_STRONG } else { HAIRLINE },
+                        ))
                         .corner_radius(CornerRadius::same(8))
-                        .min_size(Vec2::new(60.0, 30.0));
+                        .min_size(Vec2::new(58.0, 30.0));
                         if ui.add(pair_btn).clicked() {
                             self.show_qr = !self.show_qr;
                         }
@@ -401,45 +505,49 @@ impl eframe::App for PCBridgeApp {
 
                 ui.add_space(12.0);
 
-                // Inline native QR drawer
+                // 2. Inline QR drawer
                 if self.show_qr {
-                    egui::Frame::new()
+                    Frame::new()
                         .fill(CARD)
-                        .stroke(Stroke::new(1.0, HAIRLINE))
+                        .stroke(Stroke::new(1.0_f32, HAIRLINE))
                         .corner_radius(CornerRadius::same(14))
-                        .inner_margin(Margin::same(12))
+                        .inner_margin(Margin::same(14))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 if let Some(tex) = &self.qr_texture {
-                                    egui::Frame::new()
+                                    Frame::new()
                                         .fill(Color32::WHITE)
                                         .corner_radius(CornerRadius::same(10))
                                         .inner_margin(Margin::same(6))
                                         .show(ui, |ui| {
-                                            ui.image((tex.id(), Vec2::splat(112.0)));
+                                            ui.image((tex.id(), Vec2::splat(110.0)));
                                         });
                                 }
-                                ui.add_space(8.0);
+                                ui.add_space(6.0);
                                 ui.vertical(|ui| {
                                     ui.label(
                                         RichText::new("Scan in PCBridge on iPhone")
-                                            .size(12.0)
+                                            .size(12.5)
                                             .color(TEXT_SECONDARY),
                                     );
-                                    ui.add_space(4.0);
+                                    ui.add_space(2.0);
                                     ui.label(
                                         RichText::new(format!("{}:{}", self.lan_ip, self.state.port()))
                                             .size(12.0)
                                             .monospace()
                                             .color(TEXT_PRIMARY),
                                     );
-                                    ui.add_space(8.0);
+                                    ui.add_space(10.0);
                                     ui.horizontal(|ui| {
-                                        if ui.small_button("Copy URL").clicked() {
-                                            ctx.copy_text(format!("http://{}:{}", self.lan_ip, self.state.port()));
+                                        if quiet_button(ui, "Copy URL", 28.0).clicked() {
+                                            ctx.copy_text(format!(
+                                                "http://{}:{}",
+                                                self.lan_ip,
+                                                self.state.port()
+                                            ));
                                             self.set_toast("Endpoint copied");
                                         }
-                                        if ui.small_button("Copy token").clicked() {
+                                        if quiet_button(ui, "Token", 28.0).clicked() {
                                             ctx.copy_text(self.state.token().to_string());
                                             self.set_toast("Token copied");
                                         }
@@ -450,41 +558,58 @@ impl eframe::App for PCBridgeApp {
                     ui.add_space(12.0);
                 }
 
-                // Compose & Drop Dock
-                egui::Frame::new()
+                // 3. Compose & Drop Dock
+                Frame::new()
                     .fill(CARD)
-                    .stroke(Stroke::new(1.0, HAIRLINE))
+                    .stroke(Stroke::new(1.0_f32, HAIRLINE))
                     .corner_radius(CornerRadius::same(14))
-                    .inner_margin(Margin::same(10))
+                    .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            let resp = ui.add_sized(
-                                [ui.available_width() - 68.0, 34.0],
-                                egui::TextEdit::singleline(&mut self.draft)
-                                    .hint_text("Send text or link"),
-                            );
-                            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                                self.push_draft();
-                            }
+                            let input_w = (ui.available_width() - 72.0).max(120.0);
+                            Frame::new()
+                                .fill(RAISED)
+                                .stroke(Stroke::new(1.0_f32, HAIRLINE))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(Margin::symmetric(10, 7))
+                                .show(ui, |ui| {
+                                    let resp = ui.add_sized(
+                                        [input_w - 20.0, 20.0],
+                                        egui::TextEdit::singleline(&mut self.draft)
+                                            .frame(false)
+                                            .font(egui::FontId::proportional(13.0))
+                                            .hint_text(
+                                                RichText::new("Send text or link").color(TEXT_MUTED),
+                                            ),
+                                    );
+                                    if resp.lost_focus()
+                                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                    {
+                                        self.push_draft();
+                                    }
+                                });
+
                             let send_btn = egui::Button::new(
-                                RichText::new("Send").size(13.0).color(BG),
+                                RichText::new("Send").size(13.0).strong().color(BG),
                             )
                             .fill(TEXT_PRIMARY)
+                            .stroke(Stroke::NONE)
                             .corner_radius(CornerRadius::same(8))
-                            .min_size(Vec2::new(60.0, 34.0));
+                            .min_size(Vec2::new(62.0, 34.0));
                             if ui.add(send_btn).clicked() {
                                 self.push_draft();
                             }
                         });
-                        ui.add_space(6.0);
+
+                        ui.add_space(8.0);
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("Drop files here or Ctrl+C anywhere")
-                                    .size(12.0)
+                                RichText::new("Drop files here or press Ctrl+C")
+                                    .size(11.5)
                                     .color(TEXT_MUTED),
                             );
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("File").clicked() {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if quiet_button(ui, "Attach file", 26.0).clicked() {
                                     if let Some(files) = rfd::FileDialog::new().pick_files() {
                                         self.push_files(files);
                                     }
@@ -493,20 +618,20 @@ impl eframe::App for PCBridgeApp {
                         });
                     });
 
-                ui.add_space(12.0);
+                ui.add_space(14.0);
 
-                // Category Tabs
+                // 4. Recent Header + Category Segmented Bar
                 let visible: Vec<&FeedItem> = items
                     .iter()
                     .filter(|it| self.category.matches(it.kind))
                     .collect();
 
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Recent").size(12.0).color(TEXT_SECONDARY));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new("Recent").size(12.5).color(TEXT_SECONDARY));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
                             RichText::new(visible.len().to_string())
-                                .size(12.0)
+                                .size(11.5)
                                 .monospace()
                                 .color(TEXT_MUTED),
                         );
@@ -514,21 +639,24 @@ impl eframe::App for PCBridgeApp {
                 });
                 ui.add_space(6.0);
 
-                egui::Frame::new()
+                Frame::new()
                     .fill(CARD)
-                    .stroke(Stroke::new(1.0, HAIRLINE))
+                    .stroke(Stroke::new(1.0_f32, HAIRLINE))
                     .corner_radius(CornerRadius::same(10))
                     .inner_margin(Margin::same(4))
                     .show(ui, |ui| {
-                        ui.columns(5, |cols| {
-                            for (i, cat) in Category::ALL.iter().enumerate() {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let total_w = ui.available_width();
+                        let tab_w = (total_w - 16.0) / 5.0;
+                        ui.horizontal(|ui| {
+                            for cat in Category::ALL {
                                 let count = items.iter().filter(|it| cat.matches(it.kind)).count();
-                                let label = if *cat != Category::All && count > 0 {
+                                let selected = self.category == cat;
+                                let label = if cat != Category::All && count > 0 {
                                     format!("{} {}", cat.label(), count)
                                 } else {
                                     cat.label().to_string()
                                 };
-                                let selected = self.category == *cat;
                                 let btn = egui::Button::new(
                                     RichText::new(label)
                                         .size(11.5)
@@ -536,14 +664,14 @@ impl eframe::App for PCBridgeApp {
                                 )
                                 .fill(if selected { RAISED } else { Color32::TRANSPARENT })
                                 .stroke(if selected {
-                                    Stroke::new(1.0, HAIRLINE)
+                                    Stroke::new(1.0_f32, HAIRLINE)
                                 } else {
                                     Stroke::NONE
                                 })
                                 .corner_radius(CornerRadius::same(6))
-                                .min_size(Vec2::new(cols[i].available_width(), 28.0));
-                                if cols[i].add(btn).clicked() {
-                                    self.category = *cat;
+                                .min_size(Vec2::new(tab_w, 28.0));
+                                if ui.add(btn).clicked() {
+                                    self.category = cat;
                                 }
                             }
                         });
@@ -551,98 +679,213 @@ impl eframe::App for PCBridgeApp {
 
                 ui.add_space(8.0);
 
-                // Feed List
-                egui::Frame::new()
+                // 5. Feed List Card
+                Frame::new()
                     .fill(CARD)
-                    .stroke(Stroke::new(1.0, HAIRLINE))
+                    .stroke(Stroke::new(1.0_f32, HAIRLINE))
                     .corner_radius(CornerRadius::same(14))
-                    .inner_margin(Margin::same(8))
+                    .inner_margin(Margin::symmetric(0, 4))
                     .show(ui, |ui| {
                         egui::ScrollArea::vertical()
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 if visible.is_empty() {
-                                    ui.add_space(16.0);
-                                    ui.label(
-                                        RichText::new(if items.is_empty() {
-                                            "Copy anything on PC or send from iPhone to see it here."
-                                        } else {
-                                            "No items in this category yet."
-                                        })
-                                        .size(13.0)
-                                        .color(TEXT_MUTED),
-                                    );
+                                    Frame::new()
+                                        .inner_margin(Margin::same(20))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new(if items.is_empty() {
+                                                    "Copy text, screenshots, or files on your PC, or send from your iPhone."
+                                                } else {
+                                                    "No items in this category yet."
+                                                })
+                                                .size(12.5)
+                                                .color(TEXT_MUTED),
+                                            );
+                                        });
                                     return;
                                 }
 
                                 for (idx, item) in visible.iter().enumerate() {
-                                    ui.horizontal(|ui| {
-                                        let tag = match item.kind {
-                                            ItemKind::Text => "TXT",
-                                            ItemKind::Link => "URL",
-                                            ItemKind::Image => "IMG",
-                                            ItemKind::File => "DOC",
-                                        };
-                                        ui.label(
-                                            RichText::new(tag)
-                                                .size(10.5)
-                                                .monospace()
-                                                .color(TEXT_MUTED),
-                                        );
-                                        ui.vertical(|ui| {
-                                            let title = item.file_name.as_deref().unwrap_or(&item.content);
-                                            let short: String = title.chars().take(34).collect();
-                                            ui.label(RichText::new(short).size(13.0).color(TEXT_PRIMARY));
-                                            let origin = if item.source == ItemSource::Pc { "PC" } else { "iOS" };
-                                            let meta = match item.size_bytes {
-                                                Some(sz) => format!("{origin} · {}", format_bytes(sz)),
-                                                None => origin.to_string(),
-                                            };
-                                            ui.label(
-                                                RichText::new(meta)
-                                                    .size(11.0)
-                                                    .monospace()
-                                                    .color(TEXT_MUTED),
-                                            );
-                                        });
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            match item.kind {
-                                                ItemKind::Link => {
-                                                    if ui.small_button("Open").clicked() {
-                                                        open_with_shell(&item.content);
-                                                    }
-                                                }
-                                                ItemKind::Image | ItemKind::File => {
-                                                    if ui.small_button("Folder").clicked() {
-                                                        open_with_shell(&self.state.received_dir().to_string_lossy());
-                                                    }
-                                                }
-                                                ItemKind::Text => {
-                                                    if ui.small_button("Copy").clicked() {
-                                                        ctx.copy_text(item.content.clone());
-                                                        self.set_toast("Copied");
-                                                    }
-                                                }
-                                            }
-                                        });
-                                    });
+                                    let row_resp = Frame::new()
+                                        .inner_margin(Margin::symmetric(12, 10))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                // Fixed-width muted type badge
+                                                let tag = match item.kind {
+                                                    ItemKind::Text => "TXT",
+                                                    ItemKind::Link => "URL",
+                                                    ItemKind::Image => "IMG",
+                                                    ItemKind::File => "DOC",
+                                                };
+                                                Frame::new()
+                                                    .fill(RAISED)
+                                                    .stroke(Stroke::new(1.0_f32, HAIRLINE))
+                                                    .corner_radius(CornerRadius::same(6))
+                                                    .show(ui, |ui| {
+                                                        ui.allocate_ui_with_layout(
+                                                            Vec2::new(34.0, 26.0),
+                                                            Layout::centered_and_justified(
+                                                                egui::Direction::LeftToRight,
+                                                            ),
+                                                            |ui| {
+                                                                ui.label(
+                                                                    RichText::new(tag)
+                                                                        .size(10.0)
+                                                                        .monospace()
+                                                                        .color(TEXT_MUTED),
+                                                                );
+                                                            },
+                                                        );
+                                                    });
+
+                                                ui.add_space(4.0);
+
+                                                // Title + Meta
+                                                let text_w = (ui.available_width() - 68.0).max(80.0);
+                                                ui.allocate_ui(Vec2::new(text_w, 34.0), |ui| {
+                                                    ui.vertical(|ui| {
+                                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                                        let full = item
+                                                            .file_name
+                                                            .as_deref()
+                                                            .unwrap_or(&item.content);
+                                                        let mut short: String =
+                                                            full.chars().take(32).collect();
+                                                        if full.chars().count() > 32 {
+                                                            short.push('…');
+                                                        }
+                                                        ui.label(
+                                                            RichText::new(short)
+                                                                .size(13.0)
+                                                                .color(TEXT_PRIMARY),
+                                                        )
+                                                        .on_hover_text(full);
+
+                                                        let origin = if item.source == ItemSource::Pc {
+                                                            "PC"
+                                                        } else {
+                                                            "iOS"
+                                                        };
+                                                        let age = format_age(item.created_at_ms);
+                                                        let meta = match item.size_bytes {
+                                                            Some(sz) => format!(
+                                                                "{origin} · {} · {age}",
+                                                                format_bytes(sz)
+                                                            ),
+                                                            None => format!("{origin} · {age}"),
+                                                        };
+                                                        ui.label(
+                                                            RichText::new(meta)
+                                                                .size(11.0)
+                                                                .monospace()
+                                                                .color(TEXT_MUTED),
+                                                        );
+                                                    });
+                                                });
+
+                                                // Action button
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| match item.kind {
+                                                        ItemKind::Link => {
+                                                            if quiet_button(ui, "Open", 26.0)
+                                                                .clicked()
+                                                            {
+                                                                open_with_shell(&item.content);
+                                                            }
+                                                        }
+                                                        ItemKind::Image | ItemKind::File => {
+                                                            if quiet_button(ui, "Open", 26.0)
+                                                                .clicked()
+                                                            {
+                                                                open_with_shell(
+                                                                    &self
+                                                                        .state
+                                                                        .received_dir()
+                                                                        .to_string_lossy(),
+                                                                );
+                                                            }
+                                                        }
+                                                        ItemKind::Text => {
+                                                            if quiet_button(ui, "Copy", 26.0)
+                                                                .clicked()
+                                                            {
+                                                                ctx.copy_text(item.content.clone());
+                                                                self.set_toast("Copied");
+                                                            }
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                        })
+                                        .response;
+
+                                    // Quiet 1px hairline divider between rows
                                     if idx + 1 < visible.len() {
-                                        ui.separator();
+                                        let r = row_resp.rect;
+                                        ui.painter().hline(
+                                            (r.left() + 12.0)..=(r.right() - 12.0),
+                                            r.bottom(),
+                                            Stroke::new(1.0_f32, HAIRLINE),
+                                        );
                                     }
                                 }
                             });
                     });
-
-                // Toast banner
-                if let Some((msg, until)) = &self.toast {
-                    if Instant::now() < *until {
-                        ui.add_space(6.0);
-                        ui.label(RichText::new(msg).size(12.0).color(GREEN));
-                    } else {
-                        self.toast = None;
-                    }
-                }
             });
+
+        // Drag-over overlay
+        if hovering_files {
+            egui::Area::new(egui::Id::new("drop_overlay"))
+                .fixed_pos(egui::Pos2::ZERO)
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    let screen = ctx.screen_rect();
+                    let inset = screen.shrink(12.0);
+                    ui.painter()
+                        .rect_filled(screen, 0.0, Color32::from_rgba_unmultiplied(20, 20, 21, 220));
+                    ui.painter().rect_stroke(
+                        inset,
+                        CornerRadius::same(14),
+                        Stroke::new(1.5_f32, HAIRLINE_STRONG),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.painter().text(
+                        screen.center(),
+                        Align2::CENTER_CENTER,
+                        "Drop file or image to send to iPhone",
+                        egui::FontId::proportional(14.0),
+                        TEXT_PRIMARY,
+                    );
+                });
+        }
+
+        // Floating toast pill (no layout shift)
+        if let Some((msg, until)) = &self.toast {
+            if Instant::now() < *until {
+                egui::Area::new(egui::Id::new("toast_pill"))
+                    .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -20.0))
+                    .order(egui::Order::Foreground)
+                    .show(ctx, |ui| {
+                        Frame::new()
+                            .fill(RAISED)
+                            .stroke(Stroke::new(1.0_f32, HAIRLINE_STRONG))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(14, 8))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    let (rect, _) =
+                                        ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
+                                    ui.painter().circle_filled(rect.center(), 3.5, GREEN);
+                                    ui.label(RichText::new(msg).size(12.0).color(TEXT_PRIMARY));
+                                });
+                            });
+                    });
+            } else {
+                self.toast = None;
+            }
+        }
     }
 }
 
@@ -650,8 +893,8 @@ pub fn run_native_miniplayer(state: Arc<AppState>, rt: tokio::runtime::Handle) -
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("PCBridge")
-            .with_inner_size([380.0, 560.0])
-            .with_min_inner_size([340.0, 440.0])
+            .with_inner_size([390.0, 560.0])
+            .with_min_inner_size([350.0, 440.0])
             .with_resizable(true),
         ..Default::default()
     };
@@ -673,8 +916,12 @@ mod tests {
         let (size, rgba) = build_qr_rgba("192.168.1.4", 7878, "tok", "PLUG").unwrap();
         assert!(size >= 80);
         assert_eq!(rgba.len(), size * size * 4);
-        assert!(rgba.chunks_exact(4).any(|px| px == [0x14, 0x14, 0x15, 0xFF]));
-        assert!(rgba.chunks_exact(4).any(|px| px == [0xFF, 0xFF, 0xFF, 0xFF]));
+        assert!(rgba
+            .chunks_exact(4)
+            .any(|px| px == [0x14, 0x14, 0x15, 0xFF]));
+        assert!(rgba
+            .chunks_exact(4)
+            .any(|px| px == [0xFF, 0xFF, 0xFF, 0xFF]));
     }
 
     #[test]
