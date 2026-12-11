@@ -229,18 +229,39 @@ pub fn render_pairing_qr_html(host: &str, port: u16, token: &str, name: &str) ->
 }
 
 pub fn open_with_shell(target: &str) {
-    let op: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
-    let t: Vec<u16> = OsStr::new(target).encode_wide().chain(Some(0)).collect();
-    unsafe {
-        ShellExecuteW(
-            ptr::null_mut(),
-            op.as_ptr(),
-            t.as_ptr(),
-            ptr::null(),
-            ptr::null(),
-            SW_SHOWNORMAL,
-        );
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return;
     }
+    let is_web_url = trimmed.starts_with("http://") || trimmed.starts_with("https://");
+    let is_local_path = std::path::Path::new(trimmed).exists();
+    if !is_web_url && !is_local_path {
+        return;
+    }
+    let owned = trimmed.to_string();
+    std::thread::spawn(move || {
+        unsafe {
+            // COINIT_APARTMENTTHREADED (0x2) | COINIT_DISABLE_OLE1DDE (0x4)
+            let _ = CoInitializeEx(ptr::null(), 0x2 | 0x4);
+        }
+        let op: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
+        let t: Vec<u16> = OsStr::new(&owned).encode_wide().chain(Some(0)).collect();
+        let res = unsafe {
+            ShellExecuteW(
+                ptr::null_mut(),
+                op.as_ptr(),
+                t.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (res as isize) <= 32 {
+            let _ = std::process::Command::new("explorer.exe")
+                .arg(&owned)
+                .spawn();
+        }
+    });
 }
 
 pub fn is_autostart_enabled() -> bool {

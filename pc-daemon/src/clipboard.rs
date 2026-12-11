@@ -17,10 +17,10 @@ use windows_sys::Win32::System::DataExchange::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
-use windows_sys::Win32::UI::Shell::{DragQueryFileW, ShellExecuteW, DROPFILES};
+use windows_sys::Win32::UI::Shell::{DragQueryFileW, DROPFILES};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW,
-    TranslateMessage, HWND_MESSAGE, MSG, SW_SHOWNORMAL, WM_CLIPBOARDUPDATE, WNDCLASSW,
+    TranslateMessage, HWND_MESSAGE, MSG, WM_CLIPBOARDUPDATE, WNDCLASSW,
 };
 
 const CF_DIB: u32 = 8;
@@ -229,21 +229,11 @@ impl IncomingSink for WinClipboardSink {
     }
 
     fn on_open_url(&self, url: &str) {
-        if !url.starts_with("http://") && !url.starts_with("https://") {
+        let trimmed = url.trim();
+        if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
             return;
         }
-        let op = to_wide_null(OsStr::new("open"));
-        let target = to_wide_null(OsStr::new(url));
-        unsafe {
-            ShellExecuteW(
-                ptr::null_mut(),
-                op.as_ptr(),
-                target.as_ptr(),
-                ptr::null(),
-                ptr::null(),
-                SW_SHOWNORMAL,
-            );
-        }
+        crate::tray::open_with_shell(trimmed);
     }
 
     fn on_image_file(&self, path: &Path) {

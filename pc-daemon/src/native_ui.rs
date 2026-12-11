@@ -959,6 +959,17 @@ impl eframe::App for PCBridgeApp {
                                             .unwrap_or(false);
 
                                         let mut delete_clicked = false;
+                                        // Register row context-menu interaction BEFORE child buttons so it never steals clicks from Open/Copy/×.
+                                        if let Some(rect) = prev_rect {
+                                            let interact = ui.interact(rect, row_id, Sense::click());
+                                            interact.context_menu(|ui| {
+                                                if ui.button("Delete").clicked() {
+                                                    delete_clicked = true;
+                                                    ui.close_menu();
+                                                }
+                                            });
+                                        }
+
                                         let row_resp = Frame::new()
                                             .fill(if is_hovered {
                                                 Color32::from_rgba_premultiplied(8, 8, 9, 8)
@@ -1071,6 +1082,7 @@ impl eframe::App for PCBridgeApp {
                                                                         .clicked()
                                                                     {
                                                                         open_with_shell(&item.content);
+                                                                        self.set_toast("Opened");
                                                                     }
                                                                 }
                                                                 ItemKind::Image | ItemKind::File => {
@@ -1103,14 +1115,6 @@ impl eframe::App for PCBridgeApp {
                                             .response;
 
                                         ui.ctx().data_mut(|d| d.insert_temp(row_id, row_resp.rect));
-
-                                        let interact = ui.interact(row_resp.rect, row_id, Sense::click());
-                                        interact.context_menu(|ui| {
-                                            if ui.button("Delete").clicked() {
-                                                delete_clicked = true;
-                                                ui.close_menu();
-                                            }
-                                        });
 
                                         if delete_clicked {
                                             self.rt.block_on(self.state.delete_item(&item.id));
