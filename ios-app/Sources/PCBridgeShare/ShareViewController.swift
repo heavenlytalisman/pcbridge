@@ -1,6 +1,7 @@
 #if canImport(UIKit)
 import Foundation
 import PCBridgeCore
+import Security
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -36,6 +37,7 @@ public final class ShareViewController: UIViewController {
 private enum ShareStorage {
     private static let hostKey = "pcbridge.share.host"
     private static let tokenKey = "pcbridge.share.token"
+    private static let keychainService = "com.heavenlytalisman.pcbridge.share"
 
     static var host: String {
         get { UserDefaults.standard.string(forKey: hostKey) ?? "" }
@@ -43,8 +45,51 @@ private enum ShareStorage {
     }
 
     static var token: String {
-        get { UserDefaults.standard.string(forKey: tokenKey) ?? "" }
-        set { UserDefaults.standard.set(newValue, forKey: tokenKey) }
+        get {
+            if let saved = loadKeychainToken(), !saved.isEmpty {
+                return saved
+            }
+            if let legacy = UserDefaults.standard.string(forKey: tokenKey), !legacy.isEmpty {
+                saveKeychainToken(legacy)
+                UserDefaults.standard.removeObject(forKey: tokenKey)
+                return legacy
+            }
+            return ""
+        }
+        set {
+            UserDefaults.standard.removeObject(forKey: tokenKey)
+            saveKeychainToken(newValue)
+        }
+    }
+
+    private static func loadKeychainToken() -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: tokenKey,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private static func saveKeychainToken(_ value: String) {
+        let baseQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: tokenKey
+        ]
+        SecItemDelete(baseQuery as CFDictionary)
+        guard !value.isEmpty, let data = value.data(using: .utf8) else { return }
+        var item = baseQuery
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(item as CFDictionary, nil)
     }
 }
 

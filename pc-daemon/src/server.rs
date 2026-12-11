@@ -2,21 +2,59 @@ use crate::config::{allocate_unique_path, sanitize_filename};
 use crate::state::{AppState, FeedEvent, FeedItem, ItemKind, ItemSource};
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{DefaultBodyLimit, Path as AxumPath, Request, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as AxumPath, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
 pub const MAX_UPLOAD_BYTES: usize = 100 * 1024 * 1024;
+const AUTH_RATE_WINDOW: Duration = Duration::from_secs(60);
+const AUTH_MAX_FAILURES: usize = 20;
+
+#[derive(Default)]
+struct AuthRateLimiter {
+    failures: Mutex<HashMap<IpAddr, Vec<Instant>>>,
+}
+
+impl AuthRateLimiter {
+    fn is_blocked(&self, ip: IpAddr, now: Instant) -> bool {
+        let mut map = self.failures.lock().unwrap();
+        let Some(times) = map.get_mut(&ip) else {
+            return false;
+        };
+        times.retain(|&t| now.duration_since(t) < AUTH_RATE_WINDOW);
+        if times.is_empty() {
+            map.remove(&ip);
+            return false;
+        }
+        times.len() >= AUTH_MAX_FAILURES
+    }
+
+    fn record_failure(&self, ip: IpAddr, now: Instant) {
+        let mut map = self.failures.lock().unwrap();
+        if map.len() > 256 {
+            map.retain(|_, v| {
+                v.retain(|&t| now.duration_since(t) < AUTH_RATE_WINDOW);
+                !v.is_empty()
+            });
+        }
+        let times = map.entry(ip).or_default();
+        times.retain(|&t| now.duration_since(t) < AUTH_RATE_WINDOW);
+        times.push(now);
+    }
+}
 
 pub trait IncomingSink: Send + Sync {
     fn on_text(&self, text: &str);
@@ -30,6 +68,7 @@ struct ServerState {
     app: Arc<AppState>,
     sink: Arc<dyn IncomingSink>,
     max_upload_bytes: usize,
+    auth_limiter: Arc<AuthRateLimiter>,
 }
 
 pub fn build_router(
@@ -41,6 +80,7 @@ pub fn build_router(
         app: state,
         sink,
         max_upload_bytes,
+        auth_limiter: Arc::new(AuthRateLimiter::default()),
     };
 
     let protected = Router::new()
@@ -61,7 +101,27 @@ pub fn build_router(
     Router::new()
         .route("/health", get(health_handler))
         .merge(protected)
+        .layer(middleware::from_fn(security_headers))
         .with_state(shared)
+}
+
+async fn security_headers(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    let headers = res.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    res
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -80,6 +140,21 @@ async fn require_bearer(
     req: Request,
     next: Next,
 ) -> Response {
+    let ip = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ci| ci.0.ip())
+        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let now = Instant::now();
+    if st.auth_limiter.is_blocked(ip, now) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, "60")],
+            "too many failed attempts",
+        )
+            .into_response();
+    }
+
     let expected = st.app.token().as_bytes();
     let header_ok = req
         .headers()
@@ -102,6 +177,7 @@ async fn require_bearer(
             .unwrap_or(false);
 
     if !header_ok && !ws_query_ok {
+        st.auth_limiter.record_failure(ip, now);
         return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
     }
     next.run(req).await
@@ -174,8 +250,11 @@ async fn put_settings(
     Json(req): Json<UpdateSettingsRequest>,
 ) -> impl IntoResponse {
     if let Some(hours) = req.retention_hours {
-        if let Err(e) = st.app.set_retention_hours(hours).await {
-            return (StatusCode::INTERNAL_SERVER_ERROR, format!("save error: {e}")).into_response();
+        if !matches!(hours, None | Some(24 | 72 | 168 | 720)) {
+            return (StatusCode::BAD_REQUEST, "invalid retention_hours").into_response();
+        }
+        if st.app.set_retention_hours(hours).await.is_err() {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response();
         }
     }
     if let Some(open) = req.auto_open_links {
@@ -292,8 +371,8 @@ async fn post_file(
         .unwrap_or("application/octet-stream")
         .to_string();
 
-    if let Err(e) = tokio::fs::create_dir_all(st.app.received_dir()).await {
-        return (StatusCode::INTERNAL_SERVER_ERROR, format!("mkdir error: {e}")).into_response();
+    if tokio::fs::create_dir_all(st.app.received_dir()).await.is_err() {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response();
     }
 
     let tmp_path = st
@@ -304,9 +383,8 @@ async fn post_file(
 
     let mut file = match tokio::fs::File::create(&tmp_path).await {
         Ok(f) => f,
-        Err(e) => {
-            return (StatusCode::INTERNAL_SERVER_ERROR, format!("create error: {e}"))
-                .into_response();
+        Err(_) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response();
         }
     };
 
@@ -316,10 +394,9 @@ async fn post_file(
     while let Some(chunk_res) = stream.next().await {
         let chunk = match chunk_res {
             Ok(c) => c,
-            Err(e) => {
+            Err(_) => {
                 drop(file);
-                return (StatusCode::BAD_REQUEST, format!("body stream error: {e}"))
-                    .into_response();
+                return (StatusCode::BAD_REQUEST, "invalid body stream").into_response();
             }
         };
         total_bytes = total_bytes.saturating_add(chunk.len());
@@ -327,23 +404,22 @@ async fn post_file(
             drop(file);
             return (StatusCode::PAYLOAD_TOO_LARGE, "file exceeds upload limit").into_response();
         }
-        if let Err(e) = file.write_all(&chunk).await {
+        if file.write_all(&chunk).await.is_err() {
             drop(file);
-            return (StatusCode::INTERNAL_SERVER_ERROR, format!("write error: {e}"))
-                .into_response();
+            return (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response();
         }
     }
 
-    if let Err(e) = file.flush().await {
+    if file.flush().await.is_err() {
         drop(file);
-        return (StatusCode::INTERNAL_SERVER_ERROR, format!("flush error: {e}")).into_response();
+        return (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response();
     }
     drop(file);
 
     let safe_name = sanitize_filename(&raw_name);
     let final_path = allocate_unique_path(st.app.received_dir(), &safe_name);
-    if let Err(e) = tokio::fs::rename(&tmp_path, &final_path).await {
-        return (StatusCode::INTERNAL_SERVER_ERROR, format!("rename error: {e}")).into_response();
+    if tokio::fs::rename(&tmp_path, &final_path).await.is_err() {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response();
     }
     tmp_guard.disarm();
 

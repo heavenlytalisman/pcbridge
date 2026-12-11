@@ -356,3 +356,62 @@ async fn settings_endpoint_updates_retention_and_prunes_old_items() {
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json["retention_hours"], 24);
 }
+
+#[tokio::test]
+async fn security_headers_rate_limit_and_settings_validation() {
+    let (_dir, _state, _sink, app) = setup(1024 * 1024);
+
+    // 1. Security headers present on responses
+    let health = app
+        .clone()
+        .oneshot(Request::builder().uri("/health").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(health.headers().get("x-content-type-options").unwrap(), "nosniff");
+    assert_eq!(health.headers().get("x-frame-options").unwrap(), "DENY");
+    assert_eq!(health.headers().get("referrer-policy").unwrap(), "no-referrer");
+    assert_eq!(health.headers().get("cache-control").unwrap(), "no-store");
+
+    // 2. Invalid retention_hours rejected with 400
+    let bad_ret = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/settings")
+                .header("Authorization", "Bearer secret-token-123")
+                .header("Content-Type", "application/json")
+                .body(Body::from(r#"{"retention_hours":99999}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_ret.status(), StatusCode::BAD_REQUEST);
+
+    // 3. Repeated failed auth attempts trigger 429 Too Many Requests
+    for _ in 0..20 {
+        let r = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/items")
+                    .header("Authorization", "Bearer wrong")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    }
+    let throttled = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/items")
+                .header("Authorization", "Bearer wrong")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(throttled.status(), StatusCode::TOO_MANY_REQUESTS);
+}

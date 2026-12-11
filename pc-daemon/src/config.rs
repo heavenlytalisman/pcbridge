@@ -107,15 +107,12 @@ pub fn sanitize_filename(raw: &str) -> String {
         .filter(|c| !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'))
         .collect();
 
-    let trimmed = cleaned.trim().trim_end_matches('.');
+    let trimmed = cleaned.trim().trim_end_matches(['.', ' ']);
     if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
         return "file.bin".to_string();
     }
 
-    let stem = Path::new(trimmed)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(trimmed);
+    let stem = trimmed.split('.').next().unwrap_or(trimmed).trim_end();
 
     if is_windows_reserved(stem) {
         format!("_{trimmed}")
@@ -173,6 +170,8 @@ mod tests {
         assert_eq!(sanitize_filename("../../evil.exe"), "evil.exe");
         assert_eq!(sanitize_filename("C:\\Windows\\system32\\cmd.exe"), "cmd.exe");
         assert_eq!(sanitize_filename("CON.txt"), "_CON.txt");
+        assert_eq!(sanitize_filename("CON.tar.gz"), "_CON.tar.gz");
+        assert_eq!(sanitize_filename("CON .txt"), "_CON .txt");
         assert_eq!(sanitize_filename("   "), "file.bin");
         assert_eq!(sanitize_filename("report 2026.pdf"), "report 2026.pdf");
     }
