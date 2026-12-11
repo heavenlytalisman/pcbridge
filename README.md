@@ -17,6 +17,26 @@
 
 PCBridge is a lightweight native utility that connects your Windows PC and iPhone over your local Wi-Fi (or Tailscale) whenever your PC is on. It shares links, plain text, images, and documents in both directions with sub-second latency, zero third-party cloud relays, and a quiet Graphite interface on both devices.
 
+## Why PCBridge
+
+Most Windows-to-iPhone tools force a tradeoff between clunky setup, cloud relays, or manual file-picking every time you want to move a single link or PDF. PCBridge is built for one personal pair of devices that stay quietly connected all day.
+
+| | PCBridge | LocalSend / PairDrop | Windows Phone Link | Self-chat (WhatsApp / Telegram) |
+|---|---|---|---|---|
+| **Always ready (no pairing/accept prompts)** | Yes — auto-connects when PC is on | No — open both apps & accept each transfer | Bluetooth drops, iOS limits file/clipboard | Needs internet + app open on both ends |
+| **Direct clipboard paste (`Ctrl+V`)** | Yes — text, images (`CF_DIB`), & files (`CF_HDROP`) | No — saves to folder only | No on iOS | No — manual download & copy |
+| **Share from any iOS app (e.g., WhatsApp PDF)** | Yes — 1-tap Share Extension | Extra steps or foreground app | Not supported | Re-uploads to cloud servers |
+| **Works when PC is asleep / offline** | Yes — queues drafts & auto-sends on wake | Fails immediately | Fails immediately | Cloud-dependent |
+| **Privacy & footprint** | 100% local LAN/Tailscale, native Rust + SwiftUI | Local LAN, heavier UI | Microsoft account + cloud | Third-party servers + compression |
+
+### Built for everyday convenience
+
+- **Hit `Ctrl+V`, not File Explorer:** Send a screenshot, photo, link, or PDF from your iPhone and it lands directly in your Windows clipboard (`CF_DIB` for images, `CF_HDROP` for documents) while also saving a copy to `Downloads\PCBridge\`.
+- **Zero-step iOS Share Sheet:** Tap Share on a PDF in WhatsApp, a link in Safari, or a photo in Photos → tap **PCBridge** → done. No saving to Files first and no switching apps.
+- **Draft now, deliver when PC wakes:** Queue links, notes, photos, or files on your iPhone while away from your desk; the moment your PC turns on, PCBridge reconnects and flushes the queue in order.
+- **Stays out of your way:** The Windows app opens as a compact `390×268` miniplayer and lives quietly in the system tray — no browser tabs, no Electron RAM bloat, no duplicate windows, and no accounts to sign into.
+- **Home Wi-Fi or anywhere:** Discovers your PC automatically over Bonjour/mDNS on local Wi-Fi, or works away from home over Tailscale with a single host entry.
+
 ## Features
 
 - **Native Rust Windows miniplayer**: GPU-rendered `egui` window (`390×268` compact by default, expands on demand) using Windows system fonts (`Segoe UI Variable` / `Cascadia Mono`)
@@ -83,8 +103,8 @@ iscc installer\pcbridge.iss
 
 ## Data & security
 
-- Configuration and feed history stay local in `%APPDATA%\PCBridge\` (`config.json`, `feed.json`); received files save to `Downloads\PCBridge\`
-- Every `/api/*` and `/ws` endpoint requires `Authorization: Bearer <token>` (constant-time comparison); `GET /health` returns only `{ "ok": true, "name": "<hostname>" }`
+- Configuration and feed history stay local in `%APPDATA%\PCBridge\` (`config.json`, `feed.json`); received files save to `Downloads\PCBridge\`; iOS tokens are stored in iOS Keychain (both main app and Share Extension)
+- Every `/api/*` and `/ws` endpoint requires `Authorization: Bearer <token>` (constant-time comparison) with per-IP rate limiting (20 failed attempts / 60s → `429`) and strict HTTP security headers (`nosniff`, `DENY`, `no-referrer`, `no-store`)
 - Uploaded filenames are sanitized against path traversal and Windows reserved device names, streamed to disk with RAII temp cleanup, and capped at 100 MB
 - No analytics, accounts, or external servers — all traffic stays on your LAN or private Tailscale network
 
@@ -99,7 +119,7 @@ iscc installer\pcbridge.iss
 ## Development
 
 ```powershell
-# Rust unit + integration tests (26 tests)
+# Rust unit + integration tests (27 tests)
 cargo test --manifest-path pc-daemon/Cargo.toml
 
 # Download latest CI-built iOS IPA
