@@ -30,7 +30,7 @@ sudo service usbmuxd start
 1. Download an official `Xcode.xip` from [developer.apple.com/download/all/](https://developer.apple.com/download/all/) (free Apple ID login works).
 2. In WSL Ubuntu, run:
    ```bash
-   xtool setup /mnt/c/Users/Raiden/Downloads/Xcode_*.xip
+   xtool setup /mnt/c/Users/<YourUser>/Downloads/Xcode_*.xip
    xtool auth
    ```
    Sign in with your Free Apple ID when prompted.
@@ -46,7 +46,7 @@ sudo service usbmuxd start
    ```
 3. In WSL Ubuntu:
    ```bash
-   cd /mnt/c/Users/Raiden/Documents/Projects/pcbridge/ios-app
+   cd /mnt/c/Users/<YourUser>/Documents/Projects/pcbridge/ios-app
    swift test        # Run PCBridgeCore unit tests
    xtool dev         # Build, sign, and install PCBridge onto your iPhone 12
    ```
